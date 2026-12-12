@@ -96,6 +96,9 @@ class Base extends TestCase
         unset($shared['last_response']);
         unset($shared['import_settings']);
         $shared['bible_id'] = $response['bible']['id'];
+
+        // The importer marks the new Bible installed, or it could not be searched
+        $this->assertSame(1, (int) \App\Models\Bible::findOrFail($shared['bible_id'])->installed);
         $shared['Bible'] = \App\Models\Bible::findByModule($shared['module']);
         return $shared;
     }

@@ -18,7 +18,9 @@ class DisableBible extends BibleAbstract
     protected $description = 'Disables a Bible Module';
 
     protected function _handleSingleBible(Bible $Bible) {
-        $Bible->enabled = 0;
-        $Bible->save();
+        if(!$Bible->disable()) {
+            $this->error($Bible->module . ': ' . implode('; ', $Bible->getErrors()));
+            $this->bible_failed = TRUE;
+        }
     }
 }

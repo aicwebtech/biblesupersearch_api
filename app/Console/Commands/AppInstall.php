@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Support\Str;
@@ -34,7 +35,7 @@ class AppInstall extends Command
      */
     public function handle()
     {
-        echo(config('app.name') . ' v' . config('app.version') . ' installer' . PHP_EOL);
+        $this->line(config('app.name') . ' v' . config('app.version') . ' installer');
     
         if(config('app.installed')) {
             $this->error('Application is already installed.');
@@ -61,24 +62,7 @@ class AppInstall extends Command
 
         // :todo make a shared installer with InstallManager
         // This is a basic installer
-        $this->call('migrate', ['--force' => true]);
-
-        // Set 'installed' config
-        ConfigManager::setConfigs(['app.installed' => TRUE]);
-
-        // Create the admin user. When bypassing prompts (e.g. CI) use defaults,
-        // otherwise prompt the installer for the account details.
-        $this->createAdminUser($adminUser);
-
-        if($bypass) {
-            $this->warn('Admin user created, set password immediately using php artisan user:password ' . $adminUser['username'] . ' <new_password>');
-        }
-
-        // Populate the Bible table
-        Bible::populateBibleTable();
-
-        // Populate the Features table
-        Feature::syncFeatures();
+        $this->prepareDatabase();
 
         $post_migration_started = microtime(TRUE);
 
@@ -87,10 +71,14 @@ class AppInstall extends Command
         
         if (!$Bible) {
             $this->error("Default Bible module '" . config('bss.defaults.bible') . "' not found.");
-            return;
+            return self::FAILURE;
         }
         
-        $Bible->install(FALSE, TRUE);
+        if(!$Bible->install(FALSE, TRUE)) {
+            $this->error('The default Bible could not be installed: ' . implode('; ', $Bible->getErrors()));
+            return self::FAILURE;
+        }
+
         // Set up book lists for EN language
         \App\Models\Books\BookAbstract::createTableAndMigrateFromCsv('en');
         $EN = Language::findByCode('en');
@@ -106,11 +94,47 @@ class AppInstall extends Command
             $this->warn('The default Strong\'s dictionary was not installed; see the log.  Install it from the Features page.');
         }
 
+        // Last, so that an install that failed above can be run again
+        $this->createAdminUserAndMarkInstalled($adminUser);
+
         if(!config('app.installed')) {
             $this->error('Installation failed. Please check the logs for details.');
-        } else {
-            $this->info('Application installed successfully!');
+            return self::FAILURE;
         }
+
+        if($bypass) {
+            $this->warn('Admin user created, set password immediately using php artisan user:password ' . $adminUser['username'] . ' <new_password>');
+        }
+
+        $this->info('Application installed successfully!');
+        return self::SUCCESS;
+    }
+
+    /**
+     * Build the database tables, and fill the lists of Bibles and features
+     */
+    protected function prepareDatabase(): void
+    {
+        $this->call('migrate', ['--force' => true]);
+
+        // Populate the Bible table
+        Bible::populateBibleTable();
+
+        // Populate the Features table
+        Feature::syncFeatures();
+    }
+
+    /**
+     * Create the admin user and set the installed flag together, so neither exists without the other
+     *
+     * @param  array{name: string, username: string, email: string, password: string}  $adminUser
+     */
+    protected function createAdminUserAndMarkInstalled(array $adminUser): void
+    {
+        DB::transaction(function() use ($adminUser) {
+            $this->createAdminUser($adminUser);
+            ConfigManager::setConfigs(['app.installed' => TRUE]);
+        });
     }
 
     /**

@@ -5,6 +5,8 @@ namespace App;
 use Illuminate\Http\Request;
 use \App\Models\Bible;
 use App\Helpers;
+use App\Importers\ImporterAbstract;
+use Illuminate\Support\Facades\Schema;
 
 class ImportManager 
 {
@@ -282,21 +284,116 @@ class ImportManager
             return $this->addError('Import file is missing or invalid.  Please upload the file again.');
         }
 
+        $Existing = $Bible->exists ? $Bible->replicate() : NULL; // Before $data changes it
         $Bible->fill($data);
-        $Bible->save();
 
         $Importer->module       = $Bible->module;
         $Importer->file         = $safe_file;
         $Importer->overwrite    = FALSE;
-        $Importer->insert_into_bible_table = FALSE; // We just saved the Bible above
-        
-        if(!$Importer->setSettings($settings) || !$Importer->import()) {
-            $Bible->delete();
+        $Importer->insert_into_bible_table = FALSE; // The Bible is saved here instead
+
+        // The lock also covers putting things back, so a failed import can't delete or change a
+        // Bible that another request has started installing.  A rename holds the old name's lock
+        // too, keeping out an install under it - see Bible::runWithRenameLock().
+        $locked_module = $Existing ? (string) $Existing->module : (string) $Bible->module;
+
+        $imported = $Bible->runWithRenameLock($locked_module, function() use ($Importer, $settings, $Bible, $Existing): bool {
+            // Nothing has been changed yet if these are rejected
+            if(!$Importer->setSettings($settings)) {
+                return FALSE;
+            }
+
+            return $Existing
+                ? $this->_importOverExisting($Importer, $Bible, $Existing)
+                : $this->_importNew($Importer, $Bible);
+        });
+
+        // Another request is working on this Bible, so leave it alone
+        if($imported === NULL) {
+            $Bible->addInstallLockError();
+            return $this->addErrors($Bible->getErrors(), 4);
+        }
+
+        if(!$imported) {
             return $this->addErrors($Importer->getErrors(), $Importer->getErrorLevel());
         }
 
         $this->parsed_attributes = $Bible->getAttributes();
         return TRUE;
+    }
+
+    /**
+     * Import a new Bible, deleting it again if the import fails
+     */
+    protected function _importNew(ImporterAbstract $Importer, Bible $Bible): bool
+    {
+        $Bible->save();
+
+        if($Importer->import()) {
+            return TRUE;
+        }
+
+        // With whatever verses it got: no Bible is left to own them
+        $Bible->verses()->uninstall();
+        $Bible->delete();
+        return FALSE;
+    }
+
+    /**
+     * Import over an existing Bible, putting it back as it was - settings and verses - if the
+     * import fails.  Importers drop the old verses before they read the new file.
+     *
+     * @param Bible $Bible The Bible, with its new settings not yet saved
+     * @param Bible $Existing Copy of the Bible with its current module, for access to its verses
+     */
+    protected function _importOverExisting(ImporterAbstract $Importer, Bible $Bible, Bible $Existing): bool
+    {
+        $original = (array) Bible::whereKey($Bible->getKey())->toBase()->first();
+
+        if(!$original) {
+            return $Importer->addError($Existing->name . ' no longer exists', 4);
+        }
+
+        // Validation checked this too, but before the locks were held: it may since have been installed
+        if($original['installed'] && strtolower((string) $Bible->module) !== strtolower((string) $original['module'])) {
+            return $Importer->addError('The module cannot be changed while the Bible is installed.', 4);
+        }
+
+        $backup   = $original['installed'] ? $Existing->verses()->backup() : NULL;
+        $imported = FALSE;
+
+        try {
+            $Bible->save();
+            $imported = (bool) $Importer->import();
+        }
+        finally {
+            // Also when the import throws
+            if(!$imported) {
+                // The new verses, if any, go before the flags say whether there are any
+                Bible::whereKey($Bible->getKey())->toBase()->update(['installed' => 0, 'enabled' => 0]);
+
+                // Also when the Bible was marked installed but had lost its table: there are no
+                // verses to put back, so it must not be marked installed again
+                if($backup === NULL) {
+                    $Bible->verses()->uninstall();
+                    $original['installed'] = 0;
+                    $original['enabled']   = 0;
+                }
+                elseif(!$Existing->verses()->restoreFromBackup($backup)) {
+                    $original['installed'] = 0;
+                    $original['enabled']   = 0;
+                    $Importer->addError('The previous verses could not be put back.  They are kept in table ' . $backup . '.', 4);
+                }
+
+                unset($original['id']);
+                Bible::whereKey($Bible->getKey())->toBase()->update($original);
+            }
+            elseif($backup !== NULL) {
+                Schema::dropIfExists($backup);
+            }
+        }
+
+        return $imported;
     }
 
     protected function _checkModule($module) 

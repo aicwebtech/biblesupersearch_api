@@ -491,18 +491,27 @@ class Engine implements ErrorInterface
             } else {
                 $input['results_list'] = false;
                 $ListCache = $CacheManager->getCacheByHash($input['results_list_cache_id']);
-                $form_data = json_decode($ListCache->form_data, true);
-                $form_data['results_list'] = true;
+                $form_data = $ListCache ? json_decode($ListCache->form_data, true) : null;
+                $list      = [];
 
-                $list_results = $this->actionQuery($form_data);
-                $list_meta    = $this->metadata;
+                // The list is an extra: if its query is unknown (made up, or since cleaned up)
+                // or fails, the results asked for are still returned, with an empty list
+                if(is_array($form_data)) {
+                    $form_data['results_list'] = true;
+
+                    // Or a chain of cached queries, each naming the one before it, would all
+                    // run for a single request
+                    unset($form_data['results_list_cache_id']);
+
+                    $this->actionQuery($form_data);
+                    $list = $this->metadata->list ?? [];
+                }
 
                 // Reset some stuff (because of recursive actionQuery call)
                 $this->resetErrors();
                 $this->metadata = new \stdClass;
                 $this->metadata->hash = $Cache->hash;
-                $this->metadata->list = $list_meta->list;
-                // $paging = $list_meta->paging; // Maybe not a good idea?
+                $this->metadata->list = $list;
             }
         }
 
@@ -2150,14 +2159,18 @@ class Engine implements ErrorInterface
     protected function _legacyAttributesFromModern(array $attr): array
     {
         $legacy = StrongsContent::mapToLegacyRow($attr);
-        $legacy['entry'] = StrongsContent::cleanDefinition($legacy['entry']);
-        $legacy['tvm']   = StrongsContent::cleanDefinition($legacy['tvm']);
+        // The count is matched by its raw markup, so it has to come off before sanitizing
+        $legacy['tvm'] = StrongsContent::stripTvmCount($legacy['tvm']);
 
         // Every text field: the legacy table's data was trusted, a dictionary's (an imported
-        // module or spreadsheet) is not.  _formatStrongs() sanitizes tvm itself.
-        foreach(['root_word', 'transliteration', 'pronunciation', 'entry'] as $field) {
+        // module or spreadsheet) is not.
+        foreach(['root_word', 'transliteration', 'pronunciation', 'entry', 'tvm'] as $field) {
             $legacy[$field] = Helpers::sanitizeHtml($legacy[$field]);
         }
+
+        // After sanitizing, which strips '{}' and so can expose a leading line break
+        $legacy['entry'] = StrongsContent::cleanDefinition($legacy['entry']);
+        $legacy['tvm']   = StrongsContent::cleanDefinition($legacy['tvm']);
 
         return $legacy;
     }
@@ -2168,8 +2181,9 @@ class Engine implements ErrorInterface
      *
      * Unlike _formatStrongs(), nothing has purified these values yet: content tables have no
      * model accessors, and a mapped legacy row is read raw.  Every text field goes through
-     * _sanitizeHtml() here, which also gives v3 its Markdown.  The definitions are cleaned first
-     * (StrongsContent::cleanDefinition()), for dictionaries installed before install did that.
+     * _sanitizeHtml() here, which also gives v3 its Markdown.  The definitions are also cleaned
+     * (StrongsContent::cleanDefinition()), for dictionaries installed before install did that -
+     * after sanitizing, which can leave a line break at the start ('{}<br />...').
      *
      * @param array $attr One content table row
      * @param string|null $module The dictionary it came from; NULL for the legacy table
@@ -2178,10 +2192,11 @@ class Engine implements ErrorInterface
     protected function _formatStrongsModern(array $attr, ?string $module): array
     {
         foreach(['definition', 'short_definition'] as $field) {
-            $attr[$field] = StrongsContent::cleanDefinition($attr[$field] ?? NULL);
+            $definition   = Helpers::sanitizeHtml($attr[$field] ?? NULL);
+            $attr[$field] = $this->_processHtml(StrongsContent::cleanDefinition($definition));
         }
 
-        foreach(['root_word', 'transliteration', 'pronunciation', 'definition', 'short_definition'] as $field) {
+        foreach(['root_word', 'transliteration', 'pronunciation'] as $field) {
             $attr[$field] = $this->_sanitizeHtml($attr[$field] ?? NULL);
         }
 

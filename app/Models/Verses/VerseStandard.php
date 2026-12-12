@@ -582,7 +582,26 @@ class VerseStandard extends VerseAbstract
         $in_console = (strpos(php_sapi_name(), 'cli') !== FALSE);
 
         if (Schema::hasTable($this->table)) {
-            return TRUE;
+            // Bible::install() only gets here for a Bible that isn't installed, so this table
+            // was left by an install or import that failed or was killed, and may hold only some
+            // of the verses.  Rebuild it: from the module file, or empty for an importer to fill
+            // (reusing it would add the imported verses to the stale ones).  Without a module
+            // file there is nothing to rebuild a full install from, so verses already in the
+            // table are kept, but not reported as installed.
+            if(!$structure_only && !$this->Bible->hasModuleFile()) {
+                if(!DB::table($this->table)->exists()) {
+                    Schema::drop($this->table);
+                }
+
+                return FALSE;
+            }
+
+            Schema::drop($this->table);
+        }
+
+        // Without a module file there is nothing to load, so don't leave an empty table behind
+        if(!$structure_only && !$this->Bible->hasModuleFile()) {
+            return FALSE;
         }
 
         $tbl = $this->table;
@@ -614,15 +633,40 @@ class VerseStandard extends VerseAbstract
             return TRUE;
         }
 
+        try {
+            return $this->loadModuleFile();
+        }
+        catch(\Throwable $e) {
+            // A part-filled table would read as installed on the next attempt (see above), so
+            // a load that fails partway leaves no table at all
+            report($e);
+            Schema::dropIfExists($this->table);
+            return FALSE;
+        }
+    }
+
+    /**
+     * Load the verses from the Bible's module file into the (new, empty) verses table.
+     *
+     * @return bool FALSE if the module file can't be opened or has no verses (the table is dropped)
+     */
+    protected function loadModuleFile(): bool
+    {
         $Zip = $this->Bible->openModuleFile();
 
         if(!$Zip) {
+            Schema::drop($this->table);
             return FALSE;
         }
 
         $info   = $Zip->getFromName('info.json');
         $verses = $Zip->getFromName('verses.txt');
         $Zip->close();
+
+        if($verses === FALSE) {
+            Schema::drop($this->table);
+            return FALSE;
+        }
 
         $info   = json_decode($info, TRUE);
         $del    = ($info['delimiter']) ? $info['delimiter'] : '|';
@@ -631,6 +675,7 @@ class VerseStandard extends VerseAbstract
         $table = $this->getTable();
         $insertable = array();
         $ins_count = 0;
+        $loaded = FALSE;
 
         // Each verse binds one placeholder per mapped field plus chapter_verse, so the batch
         // has to fit the connection's bound-variable ceiling - 65535 on MySQL, but only 999 on
@@ -652,6 +697,7 @@ class VerseStandard extends VerseAbstract
             $map['chapter_verse'] = (int) $map['chapter'] * 1000 + (int) $map['verse'];
             $insertable[] = $map;
             $ins_count ++;
+            $loaded = TRUE;
 
             if($ins_count >= $batch_size) {
                 DB::table($table)->insert($insertable);
@@ -660,7 +706,169 @@ class VerseStandard extends VerseAbstract
             }
         }
 
+        if(!$loaded) {
+            Schema::drop($this->table);
+            return FALSE;
+        }
+
         DB::table($table)->insert($insertable); // Finish inserting data
+        return TRUE;
+    }
+
+    /**
+     * Replace the verses with those in the module file.
+     *
+     * The new table is built under another name, so the current verses stay in use while it
+     * fills, and are left in place if the module file can't be loaded or has no verses.
+     *
+     * The staging name is unique per build: indexes keep their names when a table is renamed,
+     * and SQLite needs index names unique across the whole database.
+     *
+     * @return bool FALSE if the new verses couldn't be loaded (the current ones are unchanged)
+     */
+    public function reinstall(): bool
+    {
+        $live    = $this->table;
+        $suffix  = bin2hex(random_bytes(5));
+        $staging = 'verses_stg_' . $suffix;
+        $retired = 'verses_old_' . $suffix;
+
+        $this->table = $staging;
+
+        try {
+            $loaded = $this->install();
+        }
+        finally {
+            $this->table = $live;
+        }
+
+        if(!$loaded) {
+            return FALSE;
+        }
+
+        $has_live = Schema::hasTable($live);
+
+        try {
+            $this->swapTables($has_live ? $live : NULL, $retired, $staging);
+        }
+        catch(\Throwable $e) {
+            report($e);
+
+            if($has_live && !Schema::hasTable($live) && Schema::hasTable($retired)) {
+                Schema::rename($retired, $live);
+            }
+
+            Schema::dropIfExists($staging);
+            return FALSE;
+        }
+
+        Schema::dropIfExists($retired);
+        return TRUE;
+    }
+
+    /**
+     * Put the staging table in place of the live one, with no moment in which neither exists.
+     *
+     * The Bible stays installed throughout, and searches don't take its install lock: renamed
+     * one at a time, a search between the two renames would find no verses table.  MySQL
+     * renames several tables in one atomic RENAME TABLE; elsewhere the renames run in a
+     * transaction, which SQLite and PostgreSQL apply to schema changes too.
+     *
+     * @param string|null $live the live table, or NULL if there is none
+     */
+    protected function swapTables(?string $live, string $retired, string $staging): void
+    {
+        $table      = $this->table;
+        $Connection = DB::connection();
+
+        if(in_array($Connection->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+            $Grammar = $Connection->getQueryGrammar();
+            $renames = ($live === NULL) ? [] : [$Grammar->wrapTable($live) . ' TO ' . $Grammar->wrapTable($retired)];
+            $renames[] = $Grammar->wrapTable($staging) . ' TO ' . $Grammar->wrapTable($table);
+
+            $Connection->statement('RENAME TABLE ' . implode(', ', $renames));
+            return;
+        }
+
+        $Connection->transaction(function() use ($live, $retired, $staging, $table) {
+            $live === NULL || Schema::rename($live, $retired);
+            Schema::rename($staging, $table);
+        });
+    }
+
+    /**
+     * Copy the verses to a new table, so that restoreFromBackup() can put them back.
+     *
+     * @return string|null the new table, or NULL if there is no verses table
+     */
+    public function backup(): ?string
+    {
+        if(!Schema::hasTable($this->table)) {
+            return NULL;
+        }
+
+        $Connection = DB::connection();
+        $Grammar    = $Connection->getQueryGrammar();
+        $backup     = 'verses_bak_' . bin2hex(random_bytes(5));
+        $to         = $Grammar->wrapTable($backup);
+        $from       = $Grammar->wrapTable($this->table);
+
+        try {
+            // Not CREATE TABLE ... AS SELECT on MySQL: some replicated servers refuse it
+            if(in_array($Connection->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+                $Connection->statement('CREATE TABLE ' . $to . ' LIKE ' . $from);
+                $Connection->statement('INSERT INTO ' . $to . ' SELECT * FROM ' . $from);
+            }
+            else {
+                $Connection->statement('CREATE TABLE ' . $to . ' AS SELECT * FROM ' . $from);
+            }
+        }
+        catch(\Throwable $e) {
+            Schema::dropIfExists($backup);
+            throw $e;
+        }
+
+        return $backup;
+    }
+
+    /**
+     * Rebuild the verses table from a backup() table, then drop the backup.
+     *
+     * The backup is kept if anything fails, as it may be the only copy of the verses.  A missing
+     * backup leaves the verses table as it is, rather than dropping it with nothing to refill it.
+     *
+     * Everything is inside the try: this runs from ImportManager's finally block, where an
+     * exception would replace the import's own and skip putting the Bible's row back.
+     *
+     * @return bool whether the verses were restored
+     */
+    public function restoreFromBackup(string $backup): bool
+    {
+        try {
+            if(!Schema::hasTable($backup)) {
+                return FALSE;
+            }
+
+            // What is dropped here is only the failed import's verses: the Bible's own are in
+            // the backup, which is kept if anything below fails, and the caller then marks the
+            // Bible uninstalled (see ImportManager::_importOverExisting())
+            Schema::dropIfExists($this->table);
+            $this->install(TRUE);
+
+            $Grammar = DB::connection()->getQueryGrammar();
+            $columns = implode(', ', array_map([$Grammar, 'wrap'], Schema::getColumnListing($backup)));
+
+            DB::statement(
+                'INSERT INTO ' . $Grammar->wrapTable($this->table) . ' (' . $columns . ') SELECT ' . $columns . ' FROM ' . $Grammar->wrapTable($backup)
+            );
+
+            Schema::drop($backup);
+        }
+        catch(\Throwable $e) {
+            report($e);
+            return FALSE;
+        }
+
         return TRUE;
     }
 

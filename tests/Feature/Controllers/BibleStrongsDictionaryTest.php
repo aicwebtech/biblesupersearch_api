@@ -10,6 +10,7 @@ use App\Models\VolumeAttr;
 use App\Models\VolumeTypes\Strongs;
 use App\User;
 use Tests\Support\StrongsDictionaryFixtures;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /**
@@ -188,6 +189,35 @@ class BibleStrongsDictionaryTest extends TestCase
     }
 
     /**
+     * The verses table is named after the module, so an installed Bible would lose its verses
+     */
+    public function testAnInstalledBibleCannotBeRenamed(): void
+    {
+        $Bible  = $this->makeBibleFixture();
+        $module = $Bible->module;
+
+        $this->deferCleanup(fn() => Bible::where('module', $module . '_renamed')->delete());
+        Bible::whereKey($Bible->id)->toBase()->update(['installed' => 1]); // The flag is enough here
+
+        $input = $this->input($Bible, ['module' => $module . '_renamed']);
+        $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $input)
+            ->assertStatus(422)
+            ->assertJsonPath('success', FALSE)
+            ->assertJsonPath('errors.module.0', 'The module cannot be changed while the Bible is installed.');
+
+        $this->actingAs($this->admin())->postJson('/admin/bibles/import', ['id' => $Bible->id] + $input)
+            ->assertStatus(422)
+            ->assertJsonPath('errors.module.0', 'The module cannot be changed while the Bible is installed.');
+
+        $this->assertSame($module, $Bible->fresh()->module);
+
+        // Other changes are still saved
+        $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $this->input($Bible, ['rank' => 1234]))
+            ->assertStatus(200);
+        $this->assertSame(1234, (int) $Bible->fresh()->rank);
+    }
+
+    /**
      * Settings left under the new module, by a delete that skipped the model's events, would
      * break the unique key part way through the save and lose the dictionary: they are stale,
      * as no other Bible has that module, and are replaced
@@ -281,5 +311,112 @@ class BibleStrongsDictionaryTest extends TestCase
 
         $this->assertNull($this->getDictionary($Bible->module));
         $this->assertFalse(LanguageAttr::where('code', $code)->exists());
+    }
+
+    /**
+     * Validation's installed check is only a snapshot.  A Bible installed after it, but before
+     * the save, must not be renamed: the save checks again under the install locks.
+     */
+    public function testABibleInstalledDuringTheSaveIsNotRenamed(): void
+    {
+        if(!in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+            $this->markTestSkipped('The install lock is a MySQL named lock; other drivers install unlocked');
+        }
+
+        $Bible  = $this->makeBibleFixture();
+        $module = $Bible->module;
+        $input  = $this->input($Bible, ['module' => $module . '_renamed']);
+        $this->deferCleanup(fn() => Bible::where('module', $module . '_renamed')->delete());
+
+        // An install by another request, finishing just as the save takes its first lock
+        $done = FALSE;
+
+        DB::listen(function($query) use ($Bible, &$done) {
+            if(!$done && str_contains($query->sql, 'GET_LOCK')) {
+                $done = TRUE;
+                Bible::whereKey($Bible->id)->toBase()->update(['installed' => 1]); // The flag is enough here
+            }
+        });
+
+        $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $input)
+            ->assertStatus(422)
+            ->assertJsonPath('success', FALSE)
+            ->assertJsonPath('errors.module.0', 'The module cannot be changed while the Bible is installed.');
+
+        $this->assertTrue($done, 'No install lock taken');
+        $this->assertSame($module, $Bible->fresh()->module);
+    }
+
+    /**
+     * A rename must wait for an install or uninstall of the Bible to finish
+     */
+    public function testABibleIsNotRenamedWhileBeingInstalled(): void
+    {
+        if(!in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+            $this->markTestSkipped('The install lock is a MySQL named lock; other drivers install unlocked');
+        }
+
+        $Bible  = $this->makeBibleFixture();
+        $module = $Bible->module;
+        $input  = $this->input($Bible, ['module' => $module . '_renamed']);
+        $this->deferCleanup(fn() => Bible::where('module', $module . '_renamed')->delete());
+
+        $Other = DB::connectUsing('rename_install_lock', config('database.connections.' . config('database.default')), TRUE);
+
+        try {
+            $this->assertSame(1, (int) $Other->selectOne('SELECT GET_LOCK(?, 0) AS got', [$Bible->getInstallLockName()])->got);
+
+            $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $input)
+                ->assertStatus(422)
+                ->assertJsonPath('success', FALSE)
+                ->assertJsonPath('errors.module.0', $Bible->name . ' is already being installed or uninstalled');
+        }
+        finally {
+            $Other->disconnect();
+        }
+
+        $this->assertSame($module, $Bible->fresh()->module);
+
+        // And goes ahead once it has
+        $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $input)->assertStatus(200);
+        $this->assertSame($module . '_renamed', $Bible->fresh()->module);
+    }
+
+    /**
+     * An edit loaded before another request renamed the Bible must not save its settings, nor
+     * its Strong's dictionary, under the old name
+     */
+    public function testAnEditLoadedBeforeARenameIsRefused(): void
+    {
+        if(!in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+            $this->markTestSkipped('The install lock is a MySQL named lock; other drivers install unlocked');
+        }
+
+        $Volume  = $this->makeDictionary();
+        $Bible   = $this->makeBibleFixture();
+        $module  = $Bible->module;
+        $renamed = $module . '_renamed';
+        $input   = $this->input($Bible, ['rank' => 4321, 'strongs_dictionary' => $Volume->module]);
+        $this->deferCleanup(fn() => Bible::where('module', $renamed)->delete());
+
+        // The rename commits after the edit has loaded the Bible, just before it takes the lock
+        $done = FALSE;
+
+        DB::listen(function($query) use ($Bible, $renamed, &$done) {
+            if(!$done && str_contains($query->sql, 'GET_LOCK')) {
+                $done = TRUE;
+                Bible::whereKey($Bible->id)->toBase()->update(['module' => $renamed]);
+            }
+        });
+
+        $this->actingAs($this->admin())->putJson('/admin/bibles/' . $Bible->id, $input)
+            ->assertStatus(422)
+            ->assertJsonPath('success', FALSE);
+
+        $this->assertTrue($done, 'No install lock taken');
+        $Bible->refresh();
+        $this->assertSame($renamed, $Bible->module);
+        $this->assertNotSame(4321, (int) $Bible->rank);
+        $this->assertNull($this->getDictionary($module));
     }
 }

@@ -34,7 +34,7 @@ class InstallBible extends BibleAbstract
             Bible::populateBibleTable();
             $Bibles = Bible::all();
             $this->_handleMultipleBibles($Bibles);
-            return;
+            return $this->bible_failed ? self::FAILURE : self::SUCCESS;
         }        
 
         // Installs and enables ALL Bibles needed for PHPUnit testing
@@ -44,7 +44,7 @@ class InstallBible extends BibleAbstract
             $list = config('bible.testing');
             $Bibles = Bible::whereIn('module', $list)->get();
             $this->_handleMultipleBibles($Bibles);
-            return;
+            return $this->bible_failed ? self::FAILURE : self::SUCCESS;
         }
         
         $module = $this->option('module');
@@ -55,14 +55,33 @@ class InstallBible extends BibleAbstract
         }
         
         $this->_handleSingleBible($Bible);
+        return $this->bible_failed ? self::FAILURE : self::SUCCESS;
     }
     
     protected function _handleSingleBible(Bible $Bible) {
-        $Bible->install();
-        
-        if($this->force_enable || $this->option('enable')) {
-            $Bible->enabled = 1;
-            $Bible->save();
+        $enable = $this->force_enable || $this->option('enable');
+
+        // One lock throughout, so that nothing else uninstalls the Bible before it is enabled
+        $installed = $Bible->runWithInstallLock(function() use ($Bible, $enable): bool {
+            if(!$Bible->install(FALSE, $enable)) {
+                return FALSE;
+            }
+
+            // Already installed, so install() left it as it was
+            if($enable && !$Bible->enabled) {
+                $Bible->enable();
+            }
+
+            return TRUE;
+        });
+
+        if($installed === NULL) {
+            $Bible->addInstallLockError();
+        }
+
+        if(!$installed) {
+            $this->error($Bible->module . ': ' . implode('; ', $Bible->getErrors()));
+            $this->bible_failed = TRUE;
         }
     }
 }
