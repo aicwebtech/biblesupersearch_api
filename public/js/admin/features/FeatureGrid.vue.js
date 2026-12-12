@@ -122,6 +122,7 @@ import { gridTemplateProps, useGrid } from '../../bin/custom_vue/composables/gri
                 <template v-slot:item.enabled={item}>
                     <ChipBool
                         :value="item.enabled == '1' || item.enabled === true"
+                        :disabled="!(item.installed == '1' || item.installed === true)"
                         v-bind='chipProps'
                         @click-true="handleSingleAction('disable', item)"
                         @click-false="handleSingleAction('enable', item)"

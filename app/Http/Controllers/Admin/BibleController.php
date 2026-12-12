@@ -62,6 +62,7 @@ class BibleController extends Controller
             'official', 
             'research',
             'rank',
+            'audio_enable',
         ];
 
         if (!in_array($data['sidx'], $sortable_fields)) {
@@ -138,7 +139,11 @@ class BibleController extends Controller
                 'research' => [
                     'field' => 'bibles.research',
                     'type'  => 'int',
-                ],                      
+                ],
+                'audio_enable' => [
+                    'field' => 'bibles.audio_enable',
+                    'type'  => 'bool',
+                ],
                 'has_module_file' => [
                     'field' => 'bibles.official',
                     'type'  => 'postfilter',
@@ -160,7 +165,11 @@ class BibleController extends Controller
                             break;                        
                         case 'int':
                             $Query->where($field, (int)$data[$key]);
-                            break;                        
+                            break;
+                        case 'bool':
+                            // Yes matches any non-zero flag, No only zero
+                            $Query->where($field, (int) $data[$key] ? '!=' : '=', 0);
+                            break;
                         case 'str_exact':
                             $Query->where($field, $data[$key]);
                             break;
@@ -372,10 +381,29 @@ class BibleController extends Controller
             return new Response($resp, 401);
         }        
 
-        $Bible->uninstall();
-        $Bible->deleteRenderedFiles();
-        $Bible->deleteModuleFile(FALSE);
-        $Bible->delete();
+        // One lock throughout: an install starting between the uninstall and the delete would
+        // orphan the verses table it builds
+        $deleted = $Bible->runWithInstallLock(function() use ($Bible): bool {
+            if(!$Bible->uninstall()) {
+                return FALSE;
+            }
+
+            $Bible->deleteRenderedFiles();
+            $Bible->deleteModuleFile(FALSE);
+            $Bible->delete();
+
+            return TRUE;
+        });
+
+        if(!$deleted) {
+            if($deleted === NULL) {
+                $Bible->addInstallLockError();
+            }
+
+            $resp->success = FALSE;
+            $resp->errors  = $Bible->getErrors();
+            return new Response($resp, 200);
+        }
 
         // if($Bible->hasErrors()) {
         //     $resp->success = FALSE;
@@ -424,6 +452,49 @@ class BibleController extends Controller
             return new Response($resp, 422);
         }
 
+        $save = function() use ($Bible, $data, $old_module, $has_strongs, $strongs, $stored): bool {
+            $this->_saveBible($Bible, $data, $old_module, $has_strongs, $strongs, $stored);
+            return TRUE;
+        };
+
+        // As setModuleAttribute() will store it, so the lock taken is the one for the saved name
+        $new_module = strtolower((string) ($data['module'] ?? ''));
+
+        // An existing Bible is saved under its install lock - and a rename under the new name's
+        // too - so that a request that loaded it before another renamed or deleted it is refused
+        // rather than writing its settings under the old name.  A rename is also checked again
+        // there: validation's check is only a snapshot.
+        $saved = ($old_module === NULL) ? $save()
+            : $Bible->runWithRenameLock($new_module, function() use ($Bible, $new_module, $save): bool {
+                if($Bible->installed && $new_module !== strtolower((string) $Bible->module)) {
+                    $Bible->addError('The module cannot be changed while the Bible is installed.', 4);
+                    return FALSE;
+                }
+
+                return $save();
+            });
+
+        if(!$saved) {
+            $saved === NULL && $Bible->addInstallLockError();
+            $resp->success = FALSE;
+            $resp->errors  = ['module' => $Bible->getErrors()];
+            return new Response($resp, 422);
+        }
+
+        $resp->success = TRUE;
+        $resp->Bible   = $Bible->attributesToArray();
+        $resp->Bible['strongs_dictionary'] = $this->getStrongsDictionary($Bible);
+
+        return new Response($resp, 200);
+    }
+
+    /**
+     * Fill and save a validated Bible, with its Strong's dictionary setting.
+     *
+     * @param array<string, mixed> $data the validated request data
+     */
+    protected function _saveBible(Bible $Bible, array $data, ?string $old_module, bool $has_strongs, mixed $strongs, ?string $stored): void
+    {
         // One transaction: a Bible renamed without its dictionary setting would lose it
         DB::transaction(function() use ($Bible, $data, $old_module, $has_strongs, $strongs, $stored) {
             $Bible->fill($data);
@@ -441,26 +512,18 @@ class BibleController extends Controller
                 Strongs::touchModules($stored, ($strongs === '') ? NULL : $strongs);
             }
         });
-
-        $resp->success = TRUE;
-        $resp->Bible   = $Bible->attributesToArray();
-        $resp->Bible['strongs_dictionary'] = $this->getStrongsDictionary($Bible);
-
-        return new Response($resp, 200);
     }
 
     public function enable(Request $request, $id) 
     {
         $Bible = Bible::findOrFail($id);
-        $Bible->enabled = 1;
-        $Bible->save();
 
         $resp = [
-            'success' => (bool) $Bible->enabled,
+            'success' => $Bible->enable(),
         ];
 
-        if(!$Bible->enabled) {
-            $resp['errors'] = ['Cannot enable, Bible is not installed.'];
+        if(!$resp['success']) {
+            $resp['errors'] = $Bible->getErrors();
         }
 
         return new Response($resp, 200);
@@ -477,9 +540,9 @@ class BibleController extends Controller
             $resp->errors  = ['Cannot disable default Bible'];
             return new Response($resp, 422);
         }
-        else {
-            $Bible->enabled = 0;
-            $Bible->save();
+        elseif(!$Bible->disable()) {
+            $resp->success = FALSE;
+            $resp->errors  = $Bible->getErrors();
         }
 
         return new Response($resp, 200);
@@ -509,24 +572,44 @@ class BibleController extends Controller
         $resp = new \stdClass();
         $resp->success = TRUE;
 
-        if(!$Bible->needsUpdate()) {
+        $needed = TRUE;
+
+        // One lock throughout, so that nothing else installs or uninstalls the Bible partway
+        $updated = $Bible->runWithInstallLock(function() use ($Bible, &$needed): bool {
+            if(!$Bible->needsUpdate()) {
+                $needed = FALSE;
+                return FALSE;
+            }
+
+            // On failure, don't mark the module as updated
+            if(!$Bible->verses()->reinstall()) {
+                $Bible->addError('Could not load the new module file, so the current verses were left in place', 4);
+                return FALSE;
+            }
+
+            // Nor here: the verses are new but the settings are not, so it still needs updating
+            if(!$Bible->revertMetaInfo()) {
+                $Bible->addError('The verses were updated, but not the Bible\'s other information.  Please try again.', 4);
+                return FALSE;
+            }
+
+            $Bible->installed_at = date('Y-m-d H:i:s');
+            $Bible->module_updated_at = date('Y-m-d H:i:s');
+            $Bible->needs_update = 0;
+            $Bible->save();
+
+            return TRUE;
+        });
+
+        if(!$needed) {
             $resp->success = FALSE;
             $resp->errors  = ['No update needed.'];
             return new Response($resp, 422);
         }
 
-        $enable = $Bible->enabled;
-        
-        if($Bible->installed) {
-            $Bible->uninstall();
-            $Bible->install(FALSE, $enable);
+        if($updated === NULL) {
+            $Bible->addInstallLockError();
         }
-
-        $Bible->revertMetaInfo();
-
-        $Bible->module_updated_at = date('Y-m-d H:i:s');
-        $Bible->needs_update = 0;
-        $Bible->save();
 
         if($Bible->hasErrors()) {
             $resp->success = FALSE;

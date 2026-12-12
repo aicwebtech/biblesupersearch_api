@@ -16,6 +16,47 @@ Bible SuperSearch API Changelog
         REDIRECT_HTTPS is enabled. Query strings and POST bodies are preserved.
         Ordinary browser requests (including JSONP) follow the redirect on their own;
         server side callers must be set to follow redirects, e.g. curl -L.
+* UPGRADE NOTE: GET requests to the books, bibles, statics and query API actions now
+        return browser cache headers, so browsers and proxies may reuse a response for
+        up to a day (query: an hour). POST and JSONP requests are not affected.
+        Set API_CACHE_HEADERS=false in .env to turn this off.
+* Added API v3 (beta) at /api/v3/<action>. It returns Markdown instead of HTML, groups
+        features under 'features' and Bibles under 'volumes', and some actions accept
+        POST only. /api and /api/v2 are unchanged.
+* Strong's dictionaries are now installable volumes, managed on the new Strong's
+        Dictionaries admin page: install, enable, update from module files, import
+        from CSV or Excel with reusable import presets, and choose a default
+        dictionary per language and per Bible.
+* The strongs and query actions can choose the Strong's dictionary, with the new
+        version (legacy / modern), dictionary and language parameters.
+* Added cross references, returned by the query action on request.
+        Import them with the bible:import-cross-references command.
+* Added a Features admin page to quickly install, enable, disable and uninstall optional
+        features, such as cross references and Strong's dictionaries.
+* Added a volumes API action.
+* Added an app:install command for installing from the command line.
+* Abandoned import uploads are deleted after 7 days (bibles:prune-imports, run by the
+        Laravel scheduler).
+* Each Bible now carries its book list, and pagination includes only the books the
+        selected Bible contains.
+* USFM importer: handles Paratext projects, several books in one file, and plain
+        .usfm / .sfm files as well as .zip.
+* Faster searches and query caching. Rendering, especially SQLite, and Bible
+        import / export are much faster.
+* Fixed the Bible updater not noticing updated module files after a software update.
+* Fixed book names containing hyphens or parentheses (e.g. Latvian, Lithuanian),
+        and the request field with non-English book names.
+* Fixed search terms containing characters such as ( or = causing database errors.
+* Fixed parallel searches ignoring the maximum results limit in some formats.
+* Fixed the USFM importer dropping the last verse of each book in multi-book files.
+* Admin: the Bibles grid's Audio filter now works. Install and Enable are greyed out
+        when they can't be used, and a Bible with no module file can no longer end up
+        marked installed with no verses.
+* Fixed a number of security issues found in a security audit. The installer can
+        only run once, API rate limits are stricter, new and changed admin passwords
+        must be stronger (existing passwords keep working), Bible descriptions and
+        copyright statements are sanitized, and unused third-party JavaScript
+        libraries were removed.
 
 = 6.2.2
 * Emergency bugfix: database / migration issues on fresh install

@@ -223,9 +223,9 @@ class Usfm extends ImporterAbstract
         // Books are delimited by \id markers; content before the first valid one is ignored.
         $book = null;
         $id_found = $book_found = false;
+        $in_heading = false;
 
         $text = null;
-        $end_of_verse = false;
 
         $book_meta = [
             'name_long' => null,
@@ -233,9 +233,8 @@ class Usfm extends ImporterAbstract
             'shortname' => null,
         ];
 
-        foreach($bib as $key => $line) {
+        foreach($bib as $line) {
             $line = trim($line);
-            $line_lookahead = isset($bib[$key + 1]) ? trim($bib[$key + 1]) : null;
 
             // New book ("\id " with trailing space, so \ide et al don't match)
             if(preg_match('/^\\\\id\s/', $line)) {
@@ -266,8 +265,65 @@ class Usfm extends ImporterAbstract
                 $chapter = $verse = null;
                 $text = null;
                 $next_line_para = false;
+                $in_heading = false;
 
                 continue;
+            }
+
+            // Paragraph marker family (\p, \pi#, \pc, \pm(c|o|r), \po, \pr, \pb, \ph#)
+            // - but not unrelated \p-prefixed markers like \periph or \pn
+            // A verse can run across paragraphs, so this does not end the current one.  If a
+            // verse comes next, it starts a new paragraph.
+            if(preg_match('/^\\\\p(?:i[0-9]?|c|m[cor]?|o|r|b|h[0-9]?)?(?:\s+(.*))?$/', $line, $pm)) {
+                $next_line_para = TRUE;
+                $in_heading = false;
+                $line = trim($pm[1] ?? '');
+
+                if($line === '') {
+                    continue;
+                }
+            }
+
+            // \m continues the paragraph before it (after a heading or poetry) rather than starting
+            // one: its marker goes, its text joins the verse, and no new paragraph is marked
+            if(preg_match('/^\\\\m(?:\s+(.*))?$/', $line, $mm)) {
+                $in_heading = false;
+                $line = trim($mm[1] ?? '');
+
+                if($line === '') {
+                    continue;
+                }
+            }
+
+            // Headings (section, title, reference, psalm title, acrostic ...): not imported, but
+            // one can fall in the middle of a verse, so the current verse stays open. Exact
+            // markers, so that character markers (\sc, \qac, \dc ...) aren't taken for headings.
+            if(preg_match('/^\\\\(s[0-9]?|sr|sp|sd[0-9]?|mt[0-9]?|mte[0-9]?|ms[0-9]?|mr|r|d|qa|iex)(\s|$)/', $line)) {
+                $in_heading = true;
+                continue;
+            }
+
+            // A keyword on a line of its own is a label, such as who is speaking: \p \k Bride\k*
+            if(preg_match('/^\\\\k\s[^\\\\]*\\\\k\*$/', $line)) {
+                $in_heading = true;
+                continue;
+            }
+
+            if($in_heading) {
+                // A heading runs until the next marker
+                if($line === '' || $line[0] !== '\\') {
+                    continue;
+                }
+
+                $in_heading = false;
+            }
+
+            // The current verse ends at a chapter or verse marker. A remark does not end it
+            // (its line is skipped below, and the verse text may continue after it).
+            if($verse !== null && preg_match('/^\\\\(c|v)/', $line)) {
+                $this->_addVerse($book, $chapter, $verse, $text, true);
+                $text = null;
+                $verse = null;
             }
 
             // Chapter number: \c only. \ca, \cl, \cp, \cd are chapter *metadata*
@@ -306,21 +362,6 @@ class Usfm extends ImporterAbstract
 
             // continue; // debugging - bypass actual Bible import
             
-            // Paragraph marker family (\p, \pi#, \pc, \pm(c|o|r), \po, \pr, \pb, \ph#)
-            // - but not unrelated \p-prefixed markers like \periph or \pn
-            if(preg_match('/^\\\\p(i[0-9]?|c|m[cor]?|o|r|b|h[0-9]?)?(\s|$)/', $line)) {
-                // A paragraph marker ends the current verse (if any) and marks the next verse as a new paragraph.
-                if($verse !== null) {
-                    $this->_addVerse($book, $chapter, $verse, $text, true);
-                    $end_of_verse = false;
-                    $text = null;
-                    $verse = null;
-                }
-
-                $next_line_para = TRUE;
-                continue;
-            }
-
             if(preg_match('/^\\\\v\s/', $line)) {
                 // "\v 1 text" => verse 1 / "text"; text is empty when the verse starts on the next line
                 if(preg_match('/^\\\\v\s+(\S+)\s*(.*)/', $line, $vm)) {
@@ -332,25 +373,20 @@ class Usfm extends ImporterAbstract
                         $next_line_para = FALSE;
                     }
                 }
-            } else if($verse !== null) {
+            } else if($verse !== null && $line !== '') {
                 // Continuation line of the current verse (verse text spanning multiple lines).
+                // Any paragraph break was within this verse - unless this is only a marker (\b, \q1 ...)
+                if(!preg_match('/^\\\\[a-z]+[0-9]*\*?$/', $line)) {
+                    $next_line_para = FALSE;
+                }
+
                 $text = ($text === null || $text === '') ? $line : $text . ' ' . $line;
             }
+        }
 
-            // End of verse when the next line starts a chapter, verse, or heading-type
-            // marker. Family prefixes are intentional (\s* headings, \mt*/\ms* titles),
-            // but \rem is excluded: a remark does not end the verse (its line is skipped
-            // above, and the verse text may continue after it).
-            if(!$line_lookahead || preg_match('/^\\\\(c|v|s|mt|ms|r(?!em)|d|qa)/', $line_lookahead)) {
-                $end_of_verse = true;
-            }
-
-            if($end_of_verse) {
-                $this->_addVerse($book, $chapter, $verse, $text, true);
-                $end_of_verse = false;
-                $text = null;
-                $verse = null;
-            }
+        // Flush the last verse in the file
+        if($verse !== null) {
+            $this->_addVerse($book, $chapter, $verse, $text, true);
         }
 
         if($book) {

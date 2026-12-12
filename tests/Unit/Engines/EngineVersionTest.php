@@ -778,4 +778,35 @@ class EngineVersionTest extends TestCase
         $this->assertNull($formatted['root_word']);
         $this->assertSame(1, $formatted['is_special']);
     }
+
+    /** Stripping '{}' must not leave the line break after it at the start of the definition */
+    public function testFormatStrongsModernStripsLeadingEmptyBraces(): void
+    {
+        $formatted = $this->call($this->engine(Engine::class), '_formatStrongsModern', [[
+            'definition' => '{}<br />Vorkommen: 5',
+        ], 'de_elbkok']);
+
+        $this->assertSame('Vorkommen: 5', $formatted['definition']);
+        $this->assertNull($formatted['short_definition']);
+    }
+
+    /** The same, when a dictionary answers in the legacy format */
+    public function testLegacyAttributesFromModernStripsLeadingEmptyBraces(): void
+    {
+        $engine = $this->engine(Engine::class);
+        $row    = ['number' => 'G1', 'definition' => '{}<br />Vorkommen: 5'];
+
+        $entry = $this->call($engine, '_legacyAttributesFromModern', [$row]);
+        $this->assertSame('Vorkommen: 5', $entry['entry']);
+        $this->assertNull($entry['tvm']);
+
+        $tvm = $this->call($engine, '_legacyAttributesFromModern', [['is_special' => 1] + $row]);
+        $this->assertSame('Vorkommen: 5', $tvm['tvm']);
+        $this->assertNull($tvm['entry']);
+
+        $counted = $this->call($engine, '_legacyAttributesFromModern', [[
+            'number' => 'G1', 'is_special' => 1, 'definition' => '<b>Count:</b> 12 times<br><b>Tense:</b> Aorist',
+        ]]);
+        $this->assertSame('<b>Tense:</b> Aorist', $counted['tvm']);
+    }
 }

@@ -18,7 +18,14 @@ class EnableBible extends BibleAbstract
     protected $description = 'Enables an installed Bible Module';
 
     protected function _handleSingleBible(Bible $Bible) {
-        $Bible->enabled = 1;
-        $Bible->save();
+        // --all covers every Bible: the uninstalled ones are left alone, as they always were
+        if($this->option('all') && !$Bible->installed) {
+            return;
+        }
+
+        if(!$Bible->enable()) {
+            $this->error($Bible->module . ': ' . implode('; ', $Bible->getErrors()));
+            $this->bible_failed = TRUE;
+        }
     }
 }

@@ -55,6 +55,26 @@ class SanitizeHtmlTest extends TestCase
         ];
     }
 
+    /** Leftover template braces in imported dictionaries, by every sanitizer */
+    #[DataProvider('emptyBracesDataProvider')]
+    public function testSanitizersStripEmptyBraces(string $html, string $expected): void
+    {
+        $this->assertSame($expected, Helpers::sanitizeHtml($html));
+        $this->assertSame($expected, Helpers::sanitizeEditorHtml($html));
+        $this->assertSame($expected, Helpers::sanitizeEditorHtmlStrict($html));
+    }
+
+    public static function emptyBracesDataProvider(): array
+    {
+        return [
+            'in text'             => ['a{}b <b>{}c</b>',               'ab <b>c</b>'],
+            'alone'               => ['{}',                            ''],
+            'Strong\'s number'    => ['word {H1} {G25}',               'word {H1} {G25}'],
+            'hiding a tag'        => ['<scr{}ipt>alert(1)</scr{}ipt>', ''],
+            'hiding an attribute' => ['<b on{}click="x()">y</b>',      '<b>y</b>'],
+        ];
+    }
+
     /** The output is trimmed, so a field padded in the source does not ship its padding. */
     public function testSanitizeHtmlTrimsItsOutput(): void
     {

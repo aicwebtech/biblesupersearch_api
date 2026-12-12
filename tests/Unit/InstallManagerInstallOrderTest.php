@@ -63,4 +63,16 @@ class InstallManagerInstallOrderTest extends TestCase
 
         $this->assertLessThan($key, $guard, 'the key must not be rotated before the database is known to be fresh');
     }
+
+    /**
+     * Bible::install() reports a failure by returning FALSE.  Ignored, the app would be marked
+     * installed with no Bible, and the one-time installer could not be run again.
+     */
+    public function testAFailedDefaultBibleInstallFailsTheInstall(): void
+    {
+        $this->assertMatchesRegularExpression(
+            '/if\(!\$Bible->install\([^)]*\)\) \{[^}]*return static::INSTALL_FAILED;/',
+            $this->installSource()
+        );
+    }
 }
