@@ -4,6 +4,8 @@ namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
 use App\Models\Bible;
+use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Output\OutputInterface;
 
 abstract class BibleAbstract extends Command 
 {
@@ -11,13 +13,25 @@ abstract class BibleAbstract extends Command
     protected $description = '';
     protected $append_signature = TRUE;
 
+    /** Set by _handleSingleBible() on failure, so the command exits with a failure status */
+    protected bool $bible_failed = FALSE;
+
     public function __construct() 
     {
         if($this->append_signature) {
-            $this->signature .= '{--module=} {--all} {--list}';
+            $this->signature .= ' {--module=} {--all} {--list}';
         }
 
         parent::__construct();
+    }
+
+    /**
+     * Artisan reuses the command for every call in a process, so clear the last call's failure
+     */
+    protected function initialize(InputInterface $input, OutputInterface $output): void
+    {
+        parent::initialize($input, $output);
+        $this->bible_failed = FALSE;
     }
 
     public function handle() 
@@ -35,6 +49,8 @@ abstract class BibleAbstract extends Command
             $Bible = $this->_getBible();
             $this->_handleSingleBible($Bible);
         }
+
+        return $this->bible_failed ? self::FAILURE : self::SUCCESS;
     }
 
     protected function _getBible() 

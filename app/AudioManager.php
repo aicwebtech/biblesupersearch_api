@@ -253,9 +253,16 @@ class AudioManager implements ErrorInterface
     public function getAudio($Passage, $module, $parameters = [], $mode = null)
     {
         if(is_object($module)) {
+            // Already resolved, and gated, by the caller - Engine::audioValidateHelper()
             $Bible = $module;
         } else {
-            $Bible = Bible::findByModule($input['bible']);
+            $Bible = Bible::findByModule((string) $module);
+
+            // A bare module name has been through no gate, so apply the one every public Bible
+            // selection uses: a missing, uninstalled or disabled Bible is not available
+            if(!$Bible || !$Bible->installed || !$Bible->enabled) {
+                return $this->addTransError('errors.bible_no_exist', ['module' => (string) $module], 4);
+            }
         }
 
         if(!$Bible->audio_enable) {
@@ -288,6 +295,7 @@ class AudioManager implements ErrorInterface
 
             $compat_mode = !Ffmpeg::canUse();
             $mp3_str = null;
+            $mp3_tmp = null; // Only used in compatibility mode
             $single_verse = (count($verses) == 1);
             $this->has_all_audio = count($verses) > 0;
             $file_paths = [];

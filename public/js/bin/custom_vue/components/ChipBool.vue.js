@@ -1,9 +1,12 @@
 const tpl = `
     <v-chip
-        :color="value ? trueColor : falseColor"
+        :color="disabled ? 'grey-darken-1' : (value ? trueColor : falseColor)"
         :variant='value ? trueVariant : falseVariant'
+        :ripple='!disabled'
+        :aria-disabled='disabled ? "true" : null'
+        :style="disabled ? disabledStyle : null"
         :text="value ? trueText : falseText"
-        @click="emitClick($event)"
+        v-on="disabled ? {} : {click: emitClick}"
     />
 `;
 
@@ -40,9 +43,30 @@ export default {
             type: String,
             default: 'No',
         },
+        /** Greys the chip out and stops it emitting clicks */
+        disabled: {
+            type: Boolean,
+            default: false,
+        },
+    },
+    data() {
+        return {
+            /**
+             * Not Vuetify's own disabled state: that fades the chip to near-invisible.  Greyed, but
+             * still readable, and unclickable via emitClick().
+             */
+            disabledStyle: {
+                cursor: 'not-allowed',
+                opacity: 0.85,
+            },
+        };
     },
     methods: {
         emitClick(event) {
+            if(this.disabled) {
+                return;
+            }
+
             var emitEvent = this.value ? 'click-true' : 'click-false';
             this.$emit(emitEvent, event);
         },

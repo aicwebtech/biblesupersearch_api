@@ -118,6 +118,7 @@ const template = `<v-sheet>
                 <template v-slot:item.has_module_file={item}>
                     <ChipBool
                         :value="item.has_module_file == '1'"
+                        :disabled="item.has_module_file != '1' && !canExport(item)"
                         v-bind='chipProps'
                         @click-false="handleSingleAction('export', item)"
                     />
@@ -126,6 +127,7 @@ const template = `<v-sheet>
                 <template v-slot:item.installed={item}>
                     <ChipBool
                         :value="item.installed == '1'"
+                        :disabled="!canInstall(item)"
                         v-bind='chipProps'
                         @click-true="handleSingleAction('uninstall', item)" 
                         @click-false="handleSingleAction('install', item)"
@@ -135,6 +137,7 @@ const template = `<v-sheet>
                 <template v-slot:item.enabled={item}>
                     <ChipBool
                         :value="item.enabled == '1'"
+                        :disabled="item.installed != '1'"
                         v-bind='chipProps'
                         @click-true="handleSingleAction('disable', item)" 
                         @click-false="handleSingleAction('enable', item)" 
@@ -145,8 +148,8 @@ const template = `<v-sheet>
                     <ChipBool
                         :value="item.audio_enable == '1'"
                         v-bind='chipProps'
+                        :disabled="item.installed != '1'"
                         @click-true="clickAudio(item)" 
-                        @ccclick-false="handleSingleAction('enable', item)" 
                     />
                 </template>                 
                 
@@ -176,7 +179,7 @@ const template = `<v-sheet>
                     <!-- Action Buttons -->
                     <!-- We only show 1 button directly, rest go in menu -->
                     <ChipAlert
-                        v-if="item.has_module_file == '0'"
+                        v-if="item.has_module_file == '0' && canExport(item)"
                         @click="handleSingleAction('export', item)" 
                         v-bind='chipProps'
                         text='Export'
@@ -233,7 +236,7 @@ const template = `<v-sheet>
                                 <v-list-item-title>Update</v-list-item-title>
                             </v-list-item>
                             
-                            <v-list-item v-if='item.installed == "0"' @click="handleSingleAction('install', item)">
+                            <v-list-item v-if='item.installed == "0"' :disabled='!canInstall(item)' @click="handleSingleAction('install', item)">
                                 <template v-slot:prepend>
                                     <v-icon icon="mdi-plus-box"></v-icon>
                                 </template>
@@ -266,7 +269,7 @@ const template = `<v-sheet>
                             </v-list-item>
 
                             <v-list-item 
-                                v-if='bootstrap.devToolsEnabled' 
+                                v-if='canExport(item)' 
                                 @click="handleSingleAction('export', item)"
                             >
                                 <template v-slot:prepend>
@@ -349,13 +352,14 @@ export default {
                 official: null,
                 research: null,
                 has_module_file: null,
+                audio_enable: null,
                 lang: null
             },
 
             // Grid searchable fields (will be added to gridData as strings if don't exist)
             searchFields: [
                 'name', 'shortname', 'module', 'copyright_id', 'year', 'lang', 'installed', 'enabled', 'official', 
-                'research', 'has_module_file'
+                'research', 'has_module_file', 'audio_enable'
             ],
         };
 
@@ -547,6 +551,20 @@ export default {
         }
     },
     methods: {        
+        /**
+         * Uninstalling drops the verses table, so an uninstalled Bible can only be installed
+         * from its module file.  Installed ones can always be uninstalled.
+         */
+        canInstall(item) {
+            return item.installed == '1' || item.has_module_file == '1';
+        },
+        /**
+         * Export writes the module file from the verses table, so there must be one; the
+         * export route also needs dev tools.
+         */
+        canExport(item) {
+            return this.bootstrap.devToolsEnabled && item.installed == '1';
+        },
         refreshGridRefreshWithExtras() {
             this.gridRefresh();
             this.loadBibleLanguage();
@@ -569,7 +587,7 @@ export default {
             this.editingRecord = {};
         },
         clickAudio(item) {
-            if(!item || item.audio_enable != '1') {
+            if(!item || item.audio_enable != '1' || item.installed != '1') {
                 return;
             }
             this.closeEdit();

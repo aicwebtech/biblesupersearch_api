@@ -16,7 +16,7 @@ class UsfmTest extends TestCase
     private function makeImporter(): Usfm
     {
         return new class extends Usfm {
-            /** @var array<int, array{book:int, chapter:int, verse:int, text:string}> */
+            /** @var array<int, array{book:int, chapter:int, verse:int, text:string, raw:string}> */
             public array $recorded = [];
 
             protected function _addVerse($book, $chapter, $verse, $text, $format_text = FALSE)
@@ -31,6 +31,7 @@ class UsfmTest extends TestCase
                     'chapter' => (int) $chapter,
                     'verse'   => (int) $verse,
                     'text'    => $this->_formatText($text),
+                    'raw'     => $text,
                 ];
             }
 
@@ -705,5 +706,60 @@ class UsfmTest extends TestCase
                 'As it says in Gen 1:1, God created',
             ],
         ];
+    }
+
+    // -----------------------------------------------------------------------
+    // A verse can run across paragraphs
+    // -----------------------------------------------------------------------
+
+    /**
+     * @param array<int, string> $expected text by verse number
+     */
+    #[DataProvider('paragraphProvider')]
+    public function testParagraphMarkers(string $usfm, array $expected): void
+    {
+        $imp = $this->makeImporter();
+
+        $this->assertTrue($imp->callImportContents("\\id GEN\n\\c 1\n" . $usfm, 'GEN.usfm'));
+        $this->assertSame($expected, array_column($imp->recorded, 'text', 'verse'));
+    }
+
+    public static function paragraphProvider(): array
+    {
+        return [
+            'within a verse'         => ["\\v 3 He said,\n\\p\nGo home.\n\\v 4 Next", [3 => 'He said, Go home.', 4 => 'Next']],
+            'text on marker line'    => ["\\v 3 He said,\n\\p Go home.\n\\v 4 Next", [3 => 'He said, Go home.', 4 => 'Next']],
+            'indented paragraphs'    => ["\\v 3 One\n\\pi1 two\n\\pmo three\n\\v 4 Next", [3 => 'One two three', 4 => 'Next']],
+            'last verse in the file' => ["\\v 3 He said,\n\\p\nGo home.", [3 => 'He said, Go home.']],
+            'blank line in a verse'  => ["\\v 3 He said,\n\n\\p\n\nGo home.\n\n\\v 4 Next\n", [3 => 'He said, Go home.', 4 => 'Next']],
+            'before a verse'         => ["\\v 3 One\n\\p\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'verse on marker line'   => ["\\v 3 One\n\\p \\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'before a chapter'       => ["\\v 3 One\n\\p\n\\c 2\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'before a heading'       => ["\\v 3 One\n\\p\n\\s Heading\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'marker before a verse'  => ["\\v 3 One\n\\p\n\\b\n\\q1\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'heading in a verse'     => ["\\v 3 He said,\n\\s1 A Heading\n\\p Go home.\n\\v 4 Next", [3 => 'He said, Go home.', 4 => 'Next']],
+            'heading, then poetry'   => ["\\v 3 He said,\n\\ms Major\n\\mr (Psalms 1-41)\n\\s Heading\n\\r (Mark 1:1)\n\\q1\nGo home.\n\\v 4 Next", [3 => 'He said, Go home.', 4 => 'Next']],
+            'wrapped heading'        => ["\\v 3 He said,\n\\s A Long\nHeading\n\n\\m Go home.\n\\v 4 Next", [3 => 'He said, Go home.', 4 => 'Next']],
+            'between verses'         => ["\\v 3 One\n\\s A\nHeading\n\\b\n\\p\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'empty chunk heading'    => ["\\v 3 One\n\\s5\n\\v 4 Two", [3 => 'One', 4 => 'Two']],
+            'acrostic heading'       => ["\\v 3 One\n\\qa Beth\n\\q1\n\\v 4 Two\n\\qa Gimel", [3 => 'One', 4 => 'Two']],
+            'speaker label'          => ["\\v 3 One\n\\p \\k Bride \\k*\n\\q1\n\\v 4 Two", [3 => 'One', 4 => '¶ Two']],
+            'label in a verse'       => ["\\v 3 One\n\\p \\k Bride\\k*\n\\q1 more\n\\v 4 Two", [3 => 'One more', 4 => 'Two']],
+            'character marker'       => ["\\v 3 The\n\\sc Lord\\sc* spoke\n\\v 4 Next", [3 => 'The Lord spoke', 4 => 'Next']],
+            'after a remark'         => ["\\v 3 One\n\\rem note\n\\v 4 Two", [3 => 'One', 4 => 'Two']],
+            'continuation before a verse' => ["\\v 3 One\n\\q1\n\\m\n\\v 4 Two", [3 => 'One', 4 => 'Two']],
+        ];
+    }
+
+    /**
+     * \m continues the paragraph before it: its marker is removed by the parser itself, not left
+     * in the verse for text formatting to clean up
+     */
+    public function testContinuationParagraphMarkerIsNotKeptInTheVerse(): void
+    {
+        $imp = $this->makeImporter();
+
+        $this->assertTrue($imp->callImportContents("\\id GEN\n\\c 1\n\\v 3 He said,\n\\s A Long\nHeading\n\n\\m Go home.\n\\v 4 Next", 'GEN.usfm'));
+        $this->assertSame([3 => 'He said, Go home.', 4 => 'Next'], array_column($imp->recorded, 'raw', 'verse'));
     }
 }

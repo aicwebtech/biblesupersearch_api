@@ -24,10 +24,27 @@ class UninstallBible extends BibleAbstract
      * @return mixed
      */
     protected function _handleSingleBible(Bible $Bible) {
-        $Bible->uninstall();
-        
-        if($this->option('hard')) {
-            $Bible->delete();
+        // One lock throughout: an install starting between the uninstall and the delete would
+        // orphan the verses table it builds
+        $uninstalled = $Bible->runWithInstallLock(function() use ($Bible): bool {
+            if(!$Bible->uninstall()) {
+                return FALSE;
+            }
+
+            if($this->option('hard')) {
+                $Bible->delete();
+            }
+
+            return TRUE;
+        });
+
+        if(!$uninstalled) {
+            if($uninstalled === NULL) {
+                $Bible->addInstallLockError();
+            }
+
+            $this->error(implode(PHP_EOL, $Bible->getErrors()));
+            $this->bible_failed = TRUE;
         }
     }
 }

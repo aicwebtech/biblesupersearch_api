@@ -79,7 +79,11 @@ class EngineVolumesTest extends TestCase
 
         $this->assertSame(array_merge(['bibles'], array_keys(Volume::getTypes())), array_keys($volumes));
         $this->assertSame('KJV', $volumes['bibles']['kjv']['shortname']);
-        $this->assertSame($Engine->actionBibles([]), $volumes['bibles']);
+
+        // Other tests' Bibles can change between the two calls, so compare only the others.  Their
+        // fixture languages use the qq? codes (see MysqlExtrasTest).
+        $real = fn(array $bibles) => array_filter($bibles, fn($Bible) => !str_starts_with((string) $Bible['lang_short'], 'qq') && !str_starts_with((string) $Bible['module'], 'test_'));
+        $this->assertSame($real($Engine->actionBibles([])), $real($volumes['bibles']));
     }
 
     public function testOnlyInstalledEnabledVolumesAreListed(): void

@@ -133,6 +133,32 @@ class FeatureDefinitionsTest extends TestCase
         }
     }
 
+    /**
+     * Every language with an official Strong's dictionary module file is offered as a feature,
+     * so no shipped dictionary is left out of the Features page.
+     */
+    public function testEveryLanguageWithAnOfficialStrongsDictionaryHasAFeature(): void
+    {
+        $languages = [];
+
+        foreach(glob(base_path('content/strongs/strongs_*.zip')) as $file) {
+            $Zip = new \ZipArchive();
+            $this->assertTrue($Zip->open($file) === TRUE, 'Cannot open ' . basename($file));
+            $info = json_decode((string) $Zip->getFromName('info.json'), TRUE);
+            $Zip->close();
+
+            if(!empty($info['official']) && !empty($info['language'])) {
+                $languages[$info['language']] = basename($file);
+            }
+        }
+
+        $this->assertNotEmpty($languages);
+
+        foreach($languages as $language => $file) {
+            $this->assertArrayHasKey($language, FeatureDefinitions::STRONGS_PRESETS, $file . ' is official, but its language has no Strong\'s feature');
+        }
+    }
+
     public function testLegacyStrongsIsASingleLanguageFeature()
     {
         $definition = FeatureDefinitions::find('strongs_legacy');

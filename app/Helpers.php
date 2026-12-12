@@ -914,6 +914,10 @@ class Helpers
 
         $Purifier = static::getHtmlPurifier($allowed, $allow_external_resources);
 
+        // Empty braces are leftover template markup in some imported dictionaries.  Removed
+        // before purifying, so that taking them out can't form a tag the purifier hasn't seen.
+        $html = str_replace('{}', '', $html);
+
         return trim($Purifier->purify(static::flattenHtmlDocument($html)));
     }
 
