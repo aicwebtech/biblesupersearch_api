@@ -23,7 +23,7 @@ return [
     |
     */
 
-    'version' => '6.3.0.rc1',
+    'version' => '6.3.0',
 
 
     /*

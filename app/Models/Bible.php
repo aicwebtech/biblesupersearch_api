@@ -11,6 +11,7 @@ use App\Models\VolumeAttr;
 use App\Passage;
 use App\Search;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use ZipArchive;
 use App\Traits\Error;
 use App\Helpers;
@@ -53,6 +54,14 @@ class Bible extends Model
 
                     if(!$valid) {
                         $fail('Module name is invalid: ' . static::$module_invalid_reason);
+                    }
+                },
+                // The verses table is named after the module, so renaming would lose the verses
+                function($attribute, $value, $fail) use ($bible_id) {
+                    $Bible = $bible_id ? static::find($bible_id) : NULL;
+
+                    if($Bible && $Bible->installed && is_string($value) && strtolower($value) !== strtolower((string) $Bible->module)) {
+                        $fail('The module cannot be changed while the Bible is installed.');
                     }
                 },
                 'max:100'
@@ -254,46 +263,255 @@ class Bible extends Model
         return $this->verses()->getVersesByBCV($bcv);
     }
 
-    public function install($structure_only = FALSE, $enable = FALSE) 
+    /**
+     * Name of the database lock that lets only one install or uninstall of this Bible run at once.
+     *
+     * Hashed because MySQL caps lock names at 64 characters; the database name is included
+     * because the lock is server-wide.
+     */
+    public function getInstallLockName(): string
     {
-        if (!$this->installed) {
-            $success = $this->verses()->install($structure_only);
+        $Connection = DB::connection($this->verses()->getConnectionName());
+        return 'bss_install_' . sha1($Connection->getDatabaseName() . ':' . $this->module);
+    }
 
-            if(!$success) {
-                $this->addError('Could not install Bible table', 4);
+    /**
+     * Install the Bible, loading its verses table from the module file.
+     *
+     * Only one install or uninstall of a Bible runs at a time.  A second install - a double
+     * click, or an overlapping bulk Install - would otherwise drop the table the first one is
+     * still filling, so the verses load twice or the first install fails.  The second one fails
+     * instead and the first one carries on.
+     *
+     * @return bool whether the Bible is now installed
+     */
+    public function install($structure_only = FALSE, $enable = FALSE): bool
+    {
+        $installed = $this->runWithInstallLock(function() use ($structure_only, $enable): bool {
+            if($this->installed) {
+                $this->addError('Already installed', 1);
+                return TRUE;
             }
-            else {
-                $this->installed = 1;
-                $this->installed_at = date('Y-m-d H:i:s');
-                $this->module_updated_at = NULL;
-                $this->needs_update = 0;
 
-                if($enable) {
-                    $this->enabled = 1;
-                }
+            if(!$this->verses()->install($structure_only)) {
+                $this->addError($structure_only || $this->hasModuleFile()
+                    ? 'Could not install Bible table'
+                    : 'Cannot install ' . $this->name . ': it has no module file', 4);
 
-                $this->save();
+                return FALSE;
+            }
 
-                $Lang = Language::findByCode($this->lang_short);
-                $Lang && $Lang->initLanguage();
+            $this->installed = 1;
+            $this->installed_at = date('Y-m-d H:i:s');
+            $this->module_updated_at = NULL;
+            $this->needs_update = 0;
+
+            if($enable) {
+                $this->enabled = 1;
+            }
+
+            $this->save();
+
+            $Lang = Language::findByCode($this->lang_short);
+            $Lang && $Lang->initLanguage();
+
+            return TRUE;
+        });
+
+        return $installed ?? $this->addInstallLockError();
+    }
+
+    /**
+     * Names of the install locks this process holds.
+     *
+     * @var array<string, bool>
+     */
+    protected static array $install_locks_held = [];
+
+    /**
+     * Run an operation while holding this Bible's install lock.
+     *
+     * install() and uninstall() take the lock themselves.  Use this around a larger operation
+     * that must not be interleaved with another request's, such as an update (uninstall, then
+     * install) or an import (install, then insert the verses).  Nested calls for the same Bible
+     * run under the lock already held.
+     *
+     * The operation must save the installed flag itself: once the lock is released, the next
+     * install or uninstall acts on what the database says.  For the same reason, the flags are
+     * re-read from the database once the lock is held - this model may have been loaded before
+     * another request changed them - and the operation is not run, returning FALSE, if another
+     * request has since deleted or renamed the Bible.
+     *
+     * A MySQL named lock (GET_LOCK) rather than a cache lock: it needs no cache table or lock
+     * store, every web host sharing the database sees it, and it has no expiry for a long
+     * install to outlive - MySQL holds it until it is released or the connection closes, so
+     * a killed install can't leave it behind either.  Other database drivers are not supported
+     * for installation and run unlocked.
+     *
+     * @param callable(): bool $operation
+     * @return bool|null the operation's result, or NULL if the lock is already held elsewhere
+     */
+    public function runWithInstallLock(callable $operation): ?bool
+    {
+        $Connection = DB::connection($this->verses()->getConnectionName());
+        $name = $this->getInstallLockName();
+
+        $locked = function() use ($operation): bool {
+            // Otherwise a save would update no rows, and an install leave a verses table
+            // belonging to no Bible - or to one re-created with the same module
+            if($this->wasDeletedElsewhere()) {
+                $this->addError($this->name . ' no longer exists', 4);
+                return FALSE;
+            }
+
+            $this->refreshInstallFlags();
+
+            // The lock is named after the module this model was loaded with: under a newer name,
+            // the Bible is guarded by a different lock, and this model would act on the old table
+            if($this->wasRenamedElsewhere()) {
+                $this->addError($this->name . ' has been renamed since it was loaded; reload it and try again', 4);
+                return FALSE;
+            }
+
+            return $operation();
+        };
+
+        if(isset(static::$install_locks_held[$name]) || !in_array($Connection->getDriverName(), ['mysql', 'mariadb'], TRUE)) {
+            return $locked();
+        }
+
+        if((int) $Connection->selectOne('SELECT GET_LOCK(?, 0) AS got', [$name])->got !== 1) {
+            return NULL;
+        }
+
+        static::$install_locks_held[$name] = TRUE;
+
+        try {
+            return $locked();
+        }
+        finally {
+            unset(static::$install_locks_held[$name]);
+            $Connection->selectOne('SELECT RELEASE_LOCK(?) AS released', [$name]);
+        }
+    }
+
+    /**
+     * Run an operation while holding the install locks of both this Bible's module and another
+     * module name: for renaming the Bible from one to the other.
+     *
+     * The verses table is named after the module, so an installed Bible must not be renamed.
+     * Checking that before taking the locks is only a snapshot: an install could start between
+     * the check and the save, and the rename would orphan its table.  Under the old name's lock
+     * no install or uninstall can run, and the installed flag is re-read, so the operation can
+     * check it again; under the new name's lock nothing else can import a Bible with that name.
+     * When the names match, this is runWithInstallLock().
+     *
+     * @param callable(): bool $operation
+     * @return bool|null the operation's result, or NULL if either lock is already held elsewhere
+     */
+    public function runWithRenameLock(string $other_module, callable $operation): ?bool
+    {
+        $Other = new static();
+        $Other->module = $other_module; // Normalized as the module will be saved
+
+        if((string) $Other->module === (string) $this->module) {
+            return $this->runWithInstallLock($operation);
+        }
+
+        $result = NULL;
+
+        $other_locked = $Other->runWithInstallLock(function() use ($operation, &$result): bool {
+            $result = $this->runWithInstallLock($operation);
+            return (bool) $result;
+        });
+
+        return ($other_locked === NULL) ? NULL : $result;
+    }
+
+    /**
+     * Report that another request is installing or uninstalling this Bible.
+     *
+     * @return bool always FALSE
+     */
+    public function addInstallLockError(): bool
+    {
+        $this->addError($this->name . ' is already being installed or uninstalled', 4);
+        return FALSE;
+    }
+
+    /**
+     * Re-read the fields that install() and uninstall() change, keeping any unsaved changes.
+     *
+     * The originals are updated too, or save() would compare against the stale values and skip
+     * a field it needs to write.
+     */
+    protected function refreshInstallFlags(): void
+    {
+        if(!$this->exists) {
+            return;
+        }
+
+        $fields = ['installed', 'enabled', 'installed_at', 'module_updated_at', 'needs_update'];
+        $row = DB::connection($this->getConnectionName())
+            ->table($this->getTable())
+            ->where($this->getKeyName(), $this->getKey())
+            ->first($fields);
+
+        foreach((array) $row as $field => $value) {
+            if(!$this->isDirty($field)) {
+                $this->attributes[$field] = $value;
+                $this->syncOriginalAttribute($field);
             }
         }
-        else {
-            $this->addError('Already installed', 1);
+    }
+
+    /**
+     * Whether another request has changed this Bible's module since this model was loaded.
+     *
+     * Compared exactly, not case-insensitively: the lock name is derived from it as written.
+     */
+    protected function wasRenamedElsewhere(): bool
+    {
+        if(!$this->exists) {
+            return FALSE;
         }
+
+        $module = static::whereKey($this->getKey())->value('module');
+
+        return $module !== NULL && (string) $module !== (string) $this->getOriginal('module');
+    }
+
+    /**
+     * Whether another request has deleted this Bible since this model was loaded.
+     *
+     * Only meaningful while holding the install lock.
+     */
+    protected function wasDeletedElsewhere(): bool
+    {
+        return $this->exists && !static::whereKey($this->getKey())->exists();
     }
 
     /**
      * Uninstall the Bible, dropping its verses table.
      *
+     * Holds the install lock throughout, so an install can't build a new table between the
+     * flags being cleared and the old table being dropped, only to have it dropped too.
+     *
      * The flags are cleared and saved BEFORE the table is dropped.  Requests read the enabled
      * and installed flags to decide which verses tables to query, so dropping first leaves a
      * window where a concurrent request sees an enabled, installed Bible with no table and
      * fails with a 500.
+     *
+     * @return bool whether the Bible is now uninstalled
      */
-    public function uninstall()
+    public function uninstall(): bool
     {
-        if ($this->installed) {
+        $uninstalled = $this->runWithInstallLock(function(): bool {
+            if(!$this->installed) {
+                $this->addError('Already uninstalled', 1);
+                return TRUE;
+            }
+
             $original = $this->only(['installed', 'enabled', 'installed_at', 'module_updated_at']);
             $this->installed = 0;
             $this->enabled = 0;
@@ -308,10 +526,11 @@ class Bible extends Model
                 $this->forceFill($original)->save();
                 throw $e;
             }
-        }
-        else {
-            $this->addError('Already uninstalled', 1);
-        }
+
+            return TRUE;
+        });
+
+        return $uninstalled ?? $this->addInstallLockError();
     }
 
     public function export($overwrite = FALSE, $path = null) 
@@ -1081,16 +1300,46 @@ class Bible extends Model
         $this->attributes['enabled'] = ($this->installed) ? $value : 0;
     }
 
-    public function enable() 
+    /**
+     * Enable the Bible, if it is installed.
+     *
+     * Under the install lock, with the installed flag re-read: a model loaded before another
+     * request uninstalled the Bible would otherwise save it enabled with no verses table.
+     *
+     * @return bool whether the Bible is now enabled
+     */
+    public function enable(): bool
     {
-        $this->enabled = 1;
-        $this->save();
+        $enabled = $this->runWithInstallLock(function(): bool {
+            if(!$this->installed) {
+                $this->addError('Cannot enable, Bible is not installed.', 4);
+                return FALSE;
+            }
+
+            $this->enabled = 1;
+            $this->save();
+
+            return TRUE;
+        });
+
+        return $enabled ?? $this->addInstallLockError();
     }
 
-    public function disable() 
+    /**
+     * Disable the Bible, under the install lock as for enable().
+     *
+     * @return bool whether the Bible is now disabled
+     */
+    public function disable(): bool
     {
-        $this->enabled = 0;
-        $this->save();
+        $disabled = $this->runWithInstallLock(function(): bool {
+            $this->enabled = 0;
+            $this->save();
+
+            return TRUE;
+        });
+
+        return $disabled ?? $this->addInstallLockError();
     }
 
     /**

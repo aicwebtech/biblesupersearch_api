@@ -7,6 +7,7 @@ use Tests\TestCase;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 
+use App\Console\Commands\TestCleanup;
 use App\Models\Bible;
 use App\Passage;
 use App\Search;
@@ -137,6 +138,22 @@ class VerseStandardTest extends TestCase
     }
 
     /**
+     * Throwaway Bibles other tests create, install and drop again. Under paratest one can be
+     * marked installed in the moment between its table being dropped and its row being
+     * deleted, so the installed / enabled scans below must not judge them.
+     */
+    protected function isFixtureBible(Bible $Bible): bool
+    {
+        foreach(TestCleanup::BIBLE_PREFIXES as $prefix) {
+            if(str_starts_with($Bible->module, $prefix)) {
+                return TRUE;
+            }
+        }
+
+        return FALSE;
+    }
+
+    /**
      * Tests all installed Bibles to make sure they're properly installed
      */
     public function testVersesOfInstalledBibles() 
@@ -144,7 +161,7 @@ class VerseStandardTest extends TestCase
         $Bibles = Bible::where('installed', 1)->get(); // query does NOT work inside data provider apparently
 
         foreach($Bibles as $Bible) {
-            if(strpos($Bible->module, 'test_bible') !== FALSE) {
+            if($this->isFixtureBible($Bible)) {
                 continue;
             }
 
@@ -173,7 +190,7 @@ class VerseStandardTest extends TestCase
         $Bibles = Bible::where('enabled', 1)->get(); // query does NOT work inside data provider apparently
 
         foreach($Bibles as $Bible) {
-            if(strpos($Bible->module, 'test_bible') !== FALSE) {
+            if($this->isFixtureBible($Bible)) {
                 continue;
             }
 

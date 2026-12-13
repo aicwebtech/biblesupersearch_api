@@ -466,7 +466,14 @@ class InstallManager
 
                 return static::INSTALL_FAILED;
             }
-            $Bible->install(FALSE, TRUE);
+
+            // The site can't work without it, and the installer can't be run again once the
+            // app is marked installed
+            if(!$Bible->install(FALSE, TRUE)) {
+                \Log::error('Install failed: the default Bible could not be installed: ' . implode('; ', $Bible->getErrors()));
+
+                return static::INSTALL_FAILED;
+            }
 
             // Set up book lists for EN language
             \App\Models\Books\BookAbstract::createTableAndMigrateFromCsv('en');

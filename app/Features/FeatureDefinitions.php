@@ -23,9 +23,11 @@ class FeatureDefinitions
      * :todo - a stub: expand with the dictionaries each language should get.
      */
     public const STRONGS_PRESETS = [
+        'de' => ['de_elbkok'],
         'en' => ['en_orig'],
         'es' => ['strong_es'],
         'fr' => ['strong_fr'],
+        'pl' => ['strong_pl'],
         'pt' => ['strong_pt'],
         'ru' => ['ru_leksikon'],
         'zh' => ['cn_cbols'],

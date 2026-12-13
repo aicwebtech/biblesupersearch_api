@@ -77,6 +77,36 @@ class BibleControllerTest extends TestCase
         }
     }
 
+    /**
+     * The grid's Audio column filter narrows the rows: Yes returns every Bible with a non-zero
+     * flag, No every Bible with zero, and together they account for every Bible.
+     */
+    public function testGridFiltersByAudio(): void
+    {
+        $User  = User::find(1);
+        $query = ['rows' => 10000, 'page' => 1, 'sidx' => 'rank', 'sord' => 'ASC'];
+        $total = Bible::count();
+        $found = 0;
+
+        foreach([1, 0] as $audio) {
+            $response = $this->actingAs($User)
+                ->withSession(['banned' => FALSE])
+                ->getJson('/admin/bibles/grid?' . http_build_query($query + ['audio_enable' => $audio]))
+                ->assertStatus(200);
+
+            $rows = $response->json('rows');
+
+            foreach($rows as $row) {
+                $this->assertSame((bool) $audio, (bool) $row['audio_enable'], $row['module'] . ' audio_enable');
+            }
+
+            $this->assertEquals(Bible::where('audio_enable', $audio ? '!=' : '=', 0)->count(), count($rows));
+            $found += count($rows);
+        }
+
+        $this->assertEquals($total, $found);
+    }
+
     // :todo move import tests to a separate class under tests/Feature/Import??
     #[Depends('testInit')]
     public function testImportCheck(array $shared) 
@@ -144,6 +174,9 @@ class BibleControllerTest extends TestCase
         unset($shared['last_response']);
         unset($shared['import_settings']);
         $shared['bible_id'] = $response['bible']['id'];
+
+        // The importer marks the new Bible installed, or it could not be searched
+        $this->assertSame(1, (int) \App\Models\Bible::findOrFail($shared['bible_id'])->installed);
         $shared['Bible'] = Bible::findByModule($shared['module']);
         return $shared;
     }
