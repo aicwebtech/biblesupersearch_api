@@ -236,6 +236,57 @@ class AudioManagerTest extends TestCase
 
     }
 
+    /**
+     * getAudio() given a bare module name, rather than a Bible the Engine has already gated, must
+     * look it up and apply the installed / enabled gate itself.
+     */
+    #[DataProvider('getAudioByModuleNameGateProvider')]
+    public function testGetAudioByModuleNameAppliesBibleGate(?int $installed, int $enabled, bool $usable): void
+    {
+        $module = $this->fixtureModule('race_');
+        $this->deferCleanup(fn() => $this->removeBibleModuleFixture($module));
+
+        if($installed !== NULL) {
+            $Bible = new \App\Models\Bible();
+            $Bible->module       = $module;
+            $Bible->name         = 'Audio Gate Fixture ' . $module;
+            $Bible->shortname    = 'AGF';
+            $Bible->year         = '2000';
+            $Bible->lang_short   = 'en';
+            $Bible->installed    = $installed; // before enabled: its mutator reads installed
+            $Bible->enabled      = $enabled;
+            $Bible->audio_enable = 0;
+            $Bible->save();
+        }
+
+        $Passage = new \App\Passage();
+        $Passage->setBook(1);
+        $Passage->setChapterVerse('1');
+
+        $AudioManager = new AudioManager();
+        $result = $AudioManager->getAudio($Passage, $module, [], 'check');
+
+        $this->assertFalse($result);
+        $this->assertTrue($AudioManager->hasErrors());
+
+        // A usable Bible gets past the gate to the next check - its audio is off
+        $expected = $usable
+            ? trans('errors.audio.bible_no_audio', ['module' => $module])
+            : trans('errors.bible_no_exist', ['module' => $module]);
+
+        $this->assertEquals($expected, $AudioManager->getErrors()[0]);
+    }
+
+    public static function getAudioByModuleNameGateProvider(): array
+    {
+        return [
+            'missing'            => [NULL, 0, FALSE],
+            'not installed'      => [0, 0, FALSE],
+            'installed disabled' => [1, 0, FALSE],
+            'installed enabled'  => [1, 1, TRUE],
+        ];
+    }
+
     #[DataProvider('parseFilenameAutoDataProvider')]
     public function testParseFilenameAuto($filename, $expected)
     {

@@ -96,8 +96,25 @@ abstract class ImporterAbstract
     {
         $Bible = $this->_getBible($this->module);
 
+        // Held until the verses are in, so that nothing else installs or uninstalls this Bible
+        // while they are being inserted
+        $imported = $Bible->runWithInstallLock(fn(): bool => $this->_importLocked());
+
+        return $imported ?? $this->addError($this->module . ' is already being installed or uninstalled', 4);
+    }
+
+    /**
+     *   Imports the Bible, while import() holds its install lock
+     *   @return bool $success
+     */
+    protected function _importLocked(): bool
+    {
+        // Look again: another request may have added or deleted it before the lock was taken
+        $this->_existing = NULL;
+        $Bible = $this->_getBible($this->module);
+
         if(!$this->overwrite && $this->_existing && $this->insert_into_bible_table) {
-            return $this->addError('Module already exists: \'' . $module . '\' Use --overwrite to overwrite it.', 4);
+            return $this->addError('Module already exists: \'' . $this->module . '\' Use --overwrite to overwrite it.', 4);
         }
 
         if(is_callable($this->_before_import_bible)) {

@@ -44,7 +44,8 @@ class BibleSuperSearch extends ImporterAbstract
     // Completely replaces parent 
     public function import() 
     {
-        ini_set("memory_limit", "50M");
+        // No memory_limit of its own: ImportManager raises it for every importer, and a lower
+        // one set here cut that back, starving the verse load of a large Bible
 
         $Bible = Bible::createFromModuleFile($this->module);
 
@@ -52,21 +53,42 @@ class BibleSuperSearch extends ImporterAbstract
             $Bible = $this->_getBible($this->module);
         }
 
-        if($this->_existing) {
-            $Bible->uninstall();
+        $imported = $Bible->runWithInstallLock(function() use ($Bible): bool {
+            if($this->insert_into_bible_table) {
+                // Do nothing special here - Bible SuperSearch files are always imported into the bible table
+            }
+
+            // An installed Bible keeps its verses until the new ones are in: reinstall() builds
+            // them under another name and swaps them in, so a bad archive leaves it as it was,
+            // rather than uninstalled with nothing to put back
+            if($this->_existing && $Bible->installed) {
+                if(!$Bible->verses()->reinstall()) {
+                    $Bible->addError('Could not load the new module file, so the current verses were left in place', 4);
+                    return FALSE;
+                }
+
+                // As install() would
+                $Bible->installed_at = date('Y-m-d H:i:s');
+                $Bible->module_updated_at = NULL;
+                $Bible->needs_update = 0;
+                $Bible->save();
+            }
+            elseif(!$Bible->install()) {
+                return FALSE;
+            }
+
+            if($this->enable) {
+                $Bible->enable();
+            }
+
+            return TRUE;
+        });
+
+        if($imported === NULL) {
+            $Bible->addInstallLockError();
         }
 
-        if($this->insert_into_bible_table) {
-            // Do nothing special here - Bible SuperSearch files are always imported into the bible table
-        }
-
-        $Bible->install();
-
-        if($this->enable) {
-            $Bible->enable();
-        }
-
-        return TRUE;
+        return $imported ?: $this->addErrors($Bible->getErrors(), 4);
     }
 
     protected function _importHelper(Bible &$Bible): bool 

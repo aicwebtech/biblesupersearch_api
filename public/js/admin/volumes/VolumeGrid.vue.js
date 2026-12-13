@@ -109,6 +109,7 @@ const template = `<v-sheet>
                 <template v-slot:item.installed={item}>
                     <ChipBool
                         :value="item.installed == '1'"
+                        :disabled="!canInstall(item)"
                         v-bind='chipProps'
                         @click-true="handleSingleAction('uninstall', item)"
                         @click-false="handleSingleAction('install', item)"
@@ -118,6 +119,7 @@ const template = `<v-sheet>
                 <template v-slot:item.enabled={item}>
                     <ChipBool
                         :value="item.enabled == '1'"
+                        :disabled="item.installed != '1'"
                         v-bind='chipProps'
                         @click-true="handleSingleAction('disable', item)"
                         @click-false="handleSingleAction('enable', item)"
@@ -183,7 +185,7 @@ const template = `<v-sheet>
                                 <v-list-item-title>Edit</v-list-item-title>
                             </v-list-item>
 
-                            <v-list-item v-if='item.installed == "0"' @click="handleSingleAction('install', item)">
+                            <v-list-item v-if='item.installed == "0"' :disabled='!canInstall(item)' @click="handleSingleAction('install', item)">
                                 <template v-slot:prepend>
                                     <v-icon icon="mdi-plus-box"></v-icon>
                                 </template>
@@ -500,6 +502,14 @@ export default {
             return settings ? settings.label : type;
         }
 
+        /**
+         * Uninstalling drops the content table, so an uninstalled volume can only be installed
+         * from its module file.  Installed ones can always be uninstalled.
+         */
+        function canInstall(item) {
+            return item.installed == '1' || item.has_module_file == '1';
+        }
+
         function loadLanguages() {
             axios.get('/admin/volumes/languages', {params: {type: labels.type}}).then(response => {
                 languagesWithVolumes.value = response.data.languages;
@@ -588,6 +598,7 @@ export default {
             hasRowSelections,
             headers,
             typeLabel,
+            canInstall,
             refreshGrid,
             clickEdit,
             closeEdit,

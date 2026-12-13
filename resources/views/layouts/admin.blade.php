@@ -3,8 +3,8 @@
         // ['label' => 'Dashboard', 'route' => 'admin.main', 'new_tab' => FALSE, 'hash' => ''],
         ['label' => 'Features', 'route' => 'admin.features.index', 'new_tab' => FALSE, 'hash' => ''],
         ['label' => 'Bibles', 'route' => 'admin.bibles.index', 'new_tab' => FALSE, 'hash' => ''],
-        // Volumes will be removed after the next QA round, then restored once there are several volume types
-        ['label' => 'Volumes', 'route' => 'admin.volumes.index', 'new_tab' => FALSE, 'hash' => ''],
+        // Volumes is hidden until there are several volume types; the route and page still work
+        // ['label' => 'Volumes', 'route' => 'admin.volumes.index', 'new_tab' => FALSE, 'hash' => ''],
         ['label' => \App\Models\Volume::TYPES['strongs']['label_plural'], 'route' => 'admin.volumes.type', 'params' => ['type' => 'strongs'], 'new_tab' => FALSE, 'hash' => ''],
         ['label' => 'Languages', 'route' => 'admin.languages.index', 'new_tab' => FALSE, 'hash' => ''],
         ['label' => 'Options', 'route' => 'admin.configs', 'new_tab' => FALSE, 'hash' => ''],

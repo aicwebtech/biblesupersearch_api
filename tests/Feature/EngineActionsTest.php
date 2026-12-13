@@ -415,4 +415,55 @@ class EngineActionsTest extends TestCase
             Cache::where('hash', $hash)->delete();
         }
     }
+
+    // -----------------------------------------------------------------------
+    // results_list_cache_id
+    // -----------------------------------------------------------------------
+
+    /** An unknown list must not cost the caller the results, nor fail with a 500 */
+    public function testUnknownResultsListCacheIdStillReturnsResults(): void
+    {
+        $engine = $this->engine();
+
+        $results = $engine->actionQuery([
+            'bible' => 'kjv', 'reference' => 'John 3:16', 'results_list_cache_id' => 'no_such_cache_hash',
+        ]);
+
+        $this->assertNotEmpty($results);
+        $this->assertFalse($engine->hasErrors());
+        $this->assertSame([], $engine->getMetadata()->list);
+    }
+
+    /** A cached query that itself names a cached query must not run that one too */
+    public function testResultsListCacheIdIsNotFollowedIntoAChain(): void
+    {
+        $first  = 'bss281chain' . bin2hex(random_bytes(3));
+        $second = 'bss281chain' . bin2hex(random_bytes(3));
+
+        $this->deferCleanup(fn() => Cache::whereIn('hash', [$first, $second])->delete());
+
+        foreach([
+            $first  => ['bible' => 'kjv', 'search' => 'faith', 'reference' => 'Romans'],
+            $second => ['bible' => 'kjv', 'search' => 'hope', 'reference' => 'Romans', 'results_list_cache_id' => $first],
+        ] as $hash => $form_data) {
+            Cache::create(['hash' => $hash, 'hash_long' => md5($hash), 'form_data' => json_encode($form_data), 'preserve' => 0]);
+        }
+
+        $looked_up = [];
+
+        \DB::listen(function($query) use (&$looked_up, $first, $second) {
+            foreach([$first, $second] as $hash) {
+                if(str_starts_with($query->sql, 'select') && in_array($hash, $query->bindings, TRUE)) {
+                    $looked_up[] = $hash;
+                }
+            }
+        });
+
+        $engine  = $this->engine();
+        $results = $engine->actionQuery(['bible' => 'kjv', 'reference' => 'John 3:16', 'results_list_cache_id' => $second]);
+
+        $this->assertNotEmpty($results);
+        $this->assertSame([$second], $looked_up);
+        $this->assertNotEmpty($engine->getMetadata()->list, 'The list of the query asked for');
+    }
 }
