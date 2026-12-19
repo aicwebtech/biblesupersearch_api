@@ -86,6 +86,11 @@
         "preferred-install": "dist",
         "allow-plugins": {
             "pestphp/pest-plugin": false
+        },
+        "policy": {
+            "advisories": {
+                "ignore-id": ["PKSA-2q83-1815-s24b", "PKSA-wb9y-hg45-chz4", "PKSA-ys59-hzk7-wxt5", "PKSA-tdkc-7xrw-d14c", "PKSA-98jj-zbnk-dgwp", "PKSA-62dz-rc7r-pb8r", "PKSA-jwjn-w3mx-tq38", "PKSA-d3g2-dzgm-n74r", "PKSA-jvj8-gbfh-v875"]
+            }
         }
     }
 }

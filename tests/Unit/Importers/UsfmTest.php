@@ -762,4 +762,163 @@ class UsfmTest extends TestCase
         $this->assertTrue($imp->callImportContents("\\id GEN\n\\c 1\n\\v 3 He said,\n\\s A Long\nHeading\n\n\\m Go home.\n\\v 4 Next", 'GEN.usfm'));
         $this->assertSame([3 => 'He said, Go home.', 4 => 'Next'], array_column($imp->recorded, 'raw', 'verse'));
     }
+
+    // -----------------------------------------------------------------------
+    // BSS-304: notes, figures and ruby glosses must not leak into the verse
+    // -----------------------------------------------------------------------
+
+    #[DataProvider('removedContentDataProvider')]
+    public function testNotesFiguresAndGlossesAreRemoved(string $input, string $expected): void
+    {
+        $imp = $this->makeImporter();
+
+        $this->assertSame($expected, $imp->callFormatText($input));
+    }
+
+    public static function removedContentDataProvider(): array
+    {
+        return [
+            'footnote'                   => ['b\f + \ft note\f* c', 'b c'],
+            'extended footnote'          => ['b\ef - \ft note\ef* c', 'b c'],
+            'endnote'                    => ['b\fe + \ft endnote\fe* c', 'b c'],
+            'endnote closed as footnote' => ['\wj kur \fe + \fr 2:5 \ft note\f*esi\wj*', '‹kur esi›'],
+            'text between notes is kept' => ['a\fe + \ft one\fe* b\f + \ft two\f* c\fe + \ft three\f* d', 'a b c d'],
+            'USFM 3 figure'              => ['c \fig cap|src="a.jpg" size="col"\fig* d', 'c d'],
+            'USFM 2 figure'              => ['c \fig cap|a.tif|col||| text|26:29\fig* d', 'c d'],
+            'figure without a caption'   => ['\fig |a.tif|col|||text|8:1\fig*Haze vene', 'Haze vene'],
+            'ruby with named gloss'      => ['a \rb BB|gloss="g"\rb* c', 'a BB c'],
+            'ruby with default gloss'    => ['a \rb BB|g:g\rb* c', 'a BB c'],
+            'ruby without a gloss'       => ['a \rb BB\rb* c', 'a BB c'],
+            'ruby within a Strong\'s word' => ['a \w \+rb BB|gloss="g"\+rb*|strong="H430"\w* c', 'a BB{H430} c'],
+            'non-breaking spaces left at the end' => ["a \u{00A0}\\f + \\ft n\\f*\u{00A0}\u{00A0} \\fig c|src=\"x.jpg\"\\fig*\u{00A0}", 'a'],
+            'non-breaking spaces left at the start' => ["\u{00A0}\\fig c|src=\"x.jpg\"\\fig* \u{00A0}a", 'a'],
+            'non-breaking space within is kept' => ["Il dit\u{00A0}: viens", "Il dit\u{00A0}: viens"],
+            'invalid UTF-8 is kept'       => ["caf\xE9 \\f + \\ft n\\f*", "caf\xE9"],
+        ];
+    }
+
+    // -----------------------------------------------------------------------
+    // BSS-304: a verse marker doesn't have to be at the start of a line
+    // -----------------------------------------------------------------------
+
+    /**
+     * @param array<int, string> $expected text by chapter * 1000 + verse
+     */
+    #[DataProvider('inlineVerseDataProvider')]
+    public function testInlineVerseMarkers(string $usfm, array $expected): void
+    {
+        $imp = $this->makeImporter();
+
+        $this->assertTrue($imp->callImportContents("\\id PSA\n\\c 1\n" . $usfm, 'PSA.usfm'));
+
+        $actual = [];
+
+        foreach($imp->recorded as $verse) {
+            $actual[$verse['chapter'] * 1000 + $verse['verse']] = $verse['text'];
+        }
+
+        $this->assertSame($expected, $actual);
+        $this->assertCount(count($expected), $imp->recorded);
+    }
+
+    public static function inlineVerseDataProvider(): array
+    {
+        return [
+            'after a poetry marker'    => ["\\v 3 One\n\\q1 \\v 4 Two", [1003 => 'One', 1004 => 'Two']],
+            'two verses on a line'     => ['\v 5 x \v 6 y', [1005 => 'x', 1006 => 'y']],
+            'after a chapter marker'   => ["\\v 3 One\n\\c 2 \\v 1 Two", [1003 => 'One', 2001 => 'Two']],
+            'within a psalm title'     => ["\\d \\v 1 A Psalm of David.\n\\q1\n\\v 2 Two", [1001 => 'A Psalm of David.', 1002 => 'Two']],
+            'paragraph mark is kept'   => ["\\v 3 One\n\\p \\v 4 Two \\v 5 Three", [1003 => 'One', 1004 => '¶ Two', 1005 => 'Three']],
+            'indented line'            => ["\\v 3 One\n  \\v 4 Two", [1003 => 'One', 1004 => 'Two']],
+            'remark mentioning a verse' => ["\\v 3 One\n\\rem compare \\v 9 here\nmore\n\\v 4 Two", [1003 => 'One more', 1004 => 'Two']],
+            'published verse number'   => ['\v 3 \vp 3b\vp* One', [1003 => '3b One']],
+            'verse bridge'             => ["\\q1 \\v 2-3 One\n\\v 4 Two", [1002 => 'One', 1004 => 'Two']],
+        ];
+    }
+
+    // -----------------------------------------------------------------------
+    // BSS-304: UTF-16 files (Paratext / Windows "Unicode") import as UTF-8
+    // -----------------------------------------------------------------------
+
+    private const UTF16_SAMPLE = "\\id GEN Ásonekele\n\\c 1\n\\v 1 Haputukilo Kalunga.\n\\v 2 Ãvu ñ.\n";
+
+    #[DataProvider('utf16DataProvider')]
+    public function testUtf16ContentImports(string $content): void
+    {
+        $imp = $this->makeImporter();
+
+        $this->assertTrue($imp->callImportContents($content, 'GEN.usfm'));
+        $this->assertSame([1 => 'Haputukilo Kalunga.', 2 => 'Ãvu ñ.'], array_column($imp->recorded, 'text', 'verse'));
+    }
+
+    #[DataProvider('utf16DataProvider')]
+    public function testCheckUploadedFileAcceptsUtf16PlainFile(string $content): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'usfm_test_');
+        file_put_contents($path, $content);
+        $File = new \Illuminate\Http\UploadedFile($path, 'LUVALE.SFM', null, null, true);
+
+        $imp = $this->makeImporter();
+        $result = $imp->checkUploadedFile($File);
+        unlink($path);
+
+        $this->assertTrue($result, implode(' ', $imp->getErrors()));
+    }
+
+    public static function utf16DataProvider(): array
+    {
+        $le = mb_convert_encoding(self::UTF16_SAMPLE, 'UTF-16LE', 'UTF-8');
+        $be = mb_convert_encoding(self::UTF16_SAMPLE, 'UTF-16BE', 'UTF-8');
+
+        return [
+            'little endian with BOM'    => ["\xFF\xFE" . $le],
+            'big endian with BOM'       => ["\xFE\xFF" . $be],
+            'little endian without BOM' => [$le],
+            'big endian without BOM'    => [$be],
+            'leading blank line'        => [mb_convert_encoding("\r\n" . self::UTF16_SAMPLE, 'UTF-16LE', 'UTF-8')],
+        ];
+    }
+
+    #[DataProvider('toUtf8DataProvider')]
+    public function testToUtf8(string $input, string $expected): void
+    {
+        $this->assertSame($expected, Usfm::toUtf8($input));
+    }
+
+    public static function toUtf8DataProvider(): array
+    {
+        return [
+            'UTF-8 is unchanged'          => ["\\id GEN Á\n", "\\id GEN Á\n"],
+            'UTF-8 BOM is removed'        => ["\xEF\xBB\xBF\\id GEN\n", "\\id GEN\n"],
+            'UTF-16 BOM is removed'       => ["\xFF\xFE" . mb_convert_encoding("\\id GEN\n", 'UTF-16LE', 'UTF-8'), "\\id GEN\n"],
+            'non-USFM text is unchanged'  => ["a\x00b\x00", "a\x00b\x00"],
+            'empty'                       => ['', ''],
+        ];
+    }
+
+    public function testCheckUploadedFileStillRejectsUtf16FileWithoutIdMarkers(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'usfm_test_');
+        file_put_contents($path, "\xFF\xFE" . mb_convert_encoding("\\c 1\n\\v 1 Text.\n", 'UTF-16LE', 'UTF-8'));
+        $File = new \Illuminate\Http\UploadedFile($path, 'BIBLE.SFM', null, null, true);
+
+        $imp = $this->makeImporter();
+        $result = $imp->checkUploadedFile($File);
+        unlink($path);
+
+        $this->assertFalse($result);
+    }
+
+    public function testUtf16ZipEntryWithUpperCaseExtensionImports(): void
+    {
+        [$Zip, $entry, $path] = $this->makeZip('GEN.SFM', "\xFF\xFE" . mb_convert_encoding(self::UTF16_SAMPLE, 'UTF-16LE', 'UTF-8'));
+        $imp = $this->makeImporter();
+
+        try {
+            $this->assertTrue($imp->callZipImportHelper($Zip, $entry));
+            $this->assertCount(2, $imp->recorded);
+        } finally {
+            $this->cleanup($Zip, $path);
+        }
+    }
 }
