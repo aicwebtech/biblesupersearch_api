@@ -139,6 +139,24 @@ class ImportManager
         return $importers;
     }
 
+    /**
+     * Whether a file name ends in one of the given extensions, ignoring case (BIBLE.SFM is a .sfm file).
+     *
+     * @param  array<int, string>  $extensions  without the leading dot; may have several parts, eg 'mybible.zip'
+     */
+    public static function fileNameHasExtension(string $file_name, array $extensions): bool
+    {
+        $file_name = strtolower($file_name);
+
+        foreach($extensions as $extension) {
+            if(str_ends_with($file_name, '.' . strtolower($extension))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static function getImportRules($bible_id = null) 
     {
         $BibleClass = Helpers::find('\App\Models\Bible');
@@ -194,19 +212,10 @@ class ImportManager
         }
 
         if(isset($data['file']) && $data['file']->isValid()) {
-            $fileinfo = pathinfo( trim($data['file']->getClientOriginalName()) );
+            $file_name = trim($data['file']->getClientOriginalName());
 
             if(is_array($type_info['ext']) && !empty($type_info['ext'])) {
-                $matches_ext = FALSE;
-
-                foreach($type_info['ext'] as $e) {
-                    if(str_ends_with($fileinfo['basename'], $e)) {
-                        $matches_ext = TRUE;
-                        break;
-                    }
-                }
-
-                if(!$matches_ext) {
+                if(!static::fileNameHasExtension($file_name, $type_info['ext'])) {
                     if(count($type_info['ext']) > 1) {
                         $msg = 'Extension must be one of the following: .' . implode(', .', $type_info['ext']);
                     }

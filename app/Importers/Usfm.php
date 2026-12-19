@@ -214,11 +214,9 @@ class Usfm extends ImporterAbstract
 
         $next_line_para = FALSE;
 
-        if(substr($bib, 0, 3) === "\xEF\xBB\xBF") {
-            $bib = substr($bib, 3); // strip UTF-8 BOM (common in Paratext exports)
-        }
+        $bib = static::toUtf8($bib);
 
-        $bib = preg_split("/\\r\\n|\\r|\\n/", $bib);
+        $bib = $this->_splitInlineVerses(preg_split("/\\r\\n|\\r|\\n/", $bib));
 
         // Books are delimited by \id markers; content before the first valid one is ignored.
         $book = null;
@@ -408,6 +406,60 @@ class Usfm extends ImporterAbstract
         return true;
     }
 
+    /**
+     * Returns USFM content as UTF-8 without a byte order mark.
+     *
+     * Paratext and Windows editors can save USFM as UTF-16, where every character takes two bytes:
+     * a text editor shows the \id markers, but the raw bytes contain none. UTF-16 is recognized by
+     * its byte order mark or, without one, by a backslash marker spelled out in two-byte characters.
+     * Any other content is returned as it is, less a UTF-8 byte order mark.
+     */
+    public static function toUtf8(string $contents): string
+    {
+        $encoding = match(true) {
+            str_starts_with($contents, "\xFF\xFE")                  => 'UTF-16LE',
+            str_starts_with($contents, "\xFE\xFF")                  => 'UTF-16BE',
+            preg_match('/^(?:[\s]\x00)*\\\\\x00[a-z]\x00/', $contents) === 1 => 'UTF-16LE',
+            preg_match('/^(?:\x00[\s])*\x00\\\\\x00[a-z]/', $contents) === 1 => 'UTF-16BE',
+            default                                                 => null,
+        };
+
+        if($encoding !== null) {
+            $contents = mb_convert_encoding($contents, 'UTF-8', $encoding);
+        }
+
+        if(str_starts_with($contents, "\xEF\xBB\xBF")) {
+            $contents = substr($contents, 3); // UTF-8 BOM (common in Paratext exports), or a converted UTF-16 one
+        }
+
+        return $contents;
+    }
+
+    /**
+     * Starts a new line at every verse marker, because the parser only looks for \v at the start
+     * of one: "\q1 \v 4 text" and "\v 5 text \v 6 text" are both valid USFM.
+     *
+     * Remarks are left whole, so that one mentioning a verse marker doesn't create a verse.
+     *
+     * @param array<int, string> $lines
+     * @return array<int, string>
+     */
+    protected function _splitInlineVerses(array $lines): array
+    {
+        $split = [];
+
+        foreach($lines as $line) {
+            if(preg_match('/^\s*\\\\rem(\s|$)/', $line)) {
+                $split[] = $line;
+                continue;
+            }
+
+            array_push($split, ...preg_split('/(?<=.)(?=\\\\v\s+[0-9])/', $line));
+        }
+
+        return $split;
+    }
+
     protected function getBookFromBookLine(string $line) : ?int
     {
         if(preg_match('/^\\\\id\s+(\w{3})/', $line, $m)) {
@@ -499,9 +551,7 @@ class Usfm extends ImporterAbstract
             return $this->addError('Unable to read the uploaded file.');
         }
 
-        if(substr($contents, 0, 3) === "\xEF\xBB\xBF") {
-            $contents = substr($contents, 3); // strip UTF-8 BOM (common in Paratext exports)
-        }
+        $contents = static::toUtf8($contents);
 
         // Leading whitespace tolerated to match the parser, which trims each line
         if(!preg_match('/^\s*\\\\id\s/m', $contents)) {
@@ -564,15 +614,23 @@ class Usfm extends ImporterAbstract
         // stripped as unknown markup instead of being converted to [...] / <...>.
         $text = str_replace("\+", "\\", $text);
 
+        // Ruby glosses (\rb BB|gloss="g"\rb*): drop the gloss, keep the base text. This must run
+        // before _formatStrongs(), which takes whatever follows the first '|' within \w as its
+        // attributes, and would lose the Strong's number of a word containing ruby.
+        $text = preg_replace('/\|[^|\\\\]*\\\\rb\*/', '', $text);
+
         return $text;
     }
 
     protected function _postFormatText($text) 
     {
+        // Remove footnotes (\f), endnotes (\fe) and extended footnotes (\ef). Any closing marker
+        // of the family ends the note, as some published files close \fe with \f*.
+        $text = preg_replace('/\\\\(?:f|fe|ef) .+?\\\\(?:f|fe|ef)\*/', '', $text);
+
         // Remove unsupported special content
         $remove_contents = [
-            'f',    // footnotes
-            'ef',   // extended footnotes
+            'fig',  // Figures, including the caption
             'ex',   // extended cross references
             'va',   // Alternate verse number
             'rq',   // Inline quotation reference(s).
@@ -612,8 +670,13 @@ class Usfm extends ImporterAbstract
         //     die('BAD FORMAT: ' . $text);
         // }
 
-        // Stripped markers can leave whitespace at either end of the verse
-        return trim(parent::_postFormatText($text));
+        // Stripped markers can leave whitespace at either end of the verse, including the
+        // non-breaking spaces that surrounded a removed note or figure, which trim() keeps.
+        // Non-breaking spaces within the verse are kept: some languages use them deliberately.
+        $text = trim(parent::_postFormatText($text));
+        $trimmed = preg_replace('/^[\s\x{00A0}]+|[\s\x{00A0}]+$/u', '', $text);
+
+        return $trimmed ?? $text; // null: not valid UTF-8, which the /u pattern can't read
     }
 
     protected function _removeUnusedTags($text)

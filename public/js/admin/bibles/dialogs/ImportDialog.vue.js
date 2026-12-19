@@ -175,6 +175,8 @@ export default {
             this.settings = {};
             this.bibleRecord = {};
             this.confirmed = false;
+            this.errors = []; // Don't show the errors of the last import
+            this.loading = false;
         },
         showingInternal: function(is, was) {
             if(!is && was) {
@@ -221,19 +223,8 @@ export default {
             if(!this.file) {
                 this.errors.push('File is required');
             } else {
-                var matchesExt = false;
-
                 if(importer && importer.ext && importer.ext.length > 0) {
-                    for(var i in importer.ext) {
-                        var e = importer.ext[i];
-
-                        if(this.file.name.endsWith(e)) {
-                            matchesExt = true;
-                            break;
-                        }
-                    }
-
-                    if(!matchesExt) {
+                    if(!this.fileHasExtension(importer.ext)) {
                         if(importer.ext.length == 1) {
                             this.errors.push('Invalid file extension. File must have .' + importer.ext[0] + ' extension');
                         }
@@ -365,21 +356,18 @@ export default {
             this.closeDialog();
             this.$emit('onSave');
         },
+        // Matches the server's check (ImportManager::checkImportFile): trimmed and case insensitive,
+        // so 'BIBLE.SFM ' is a .sfm file
+        fileHasExtension(extensions) {
+            var name = this.file.name.trim().toLowerCase();
+
+            return extensions.some(ext => name.endsWith('.' + ext.toLowerCase()));
+        },
         validateFileExtension() {
-            var importer = this.selectedImporter,
-                matchesExt = false;
+            var importer = this.selectedImporter;
             
             if(importer && importer.ext && importer.ext.length > 0 && this.file) {
-                for(var i in importer.ext) {
-                    var e = importer.ext[i];
-
-                    if(this.file.name.endsWith(e)) {
-                        matchesExt = true;
-                        break;
-                    }
-                }
-
-                if(!matchesExt) {
+                if(!this.fileHasExtension(importer.ext)) {
                     if(importer.ext.length == 1) {
                         return 'Invalid file extension. File must have .' + importer.ext[0] + ' extension';
                     }

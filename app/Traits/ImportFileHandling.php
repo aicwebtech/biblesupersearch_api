@@ -210,16 +210,28 @@ trait ImportFileHandling
             }
 
             if(!$this->test_mode) {        
-                try {
-                    $this->file = static::sanitizeFileName( $File->getClientOriginalName() );
+                $file = static::sanitizeFileName( $File->getClientOriginalName() );
 
+                try {
                     // Into the upload subdirectory, never the importer directory itself:
                     // that one holds operator-placed sources, which nothing may prune.
-                    $npath = $File->storeAs($this->getUploadStoragePath(), $this->file, $this->upload_disk);
+                    $npath = $File->storeAs($this->getUploadStoragePath(), $file, $this->upload_disk);
                 }
                 catch(\Exception $e) {
                     return $this->addError('Could not save import file: ' . $e->getMessage());
                 }
+
+                // storeAs() returns false, rather than throwing, when the disk can't write the file
+                // (eg the web server has no write access to the directory). Without this check the
+                // upload passes, and the import step then reports the file as missing.
+                if($npath === FALSE) {
+                    return $this->addError(
+                        'Could not save import file. Please make sure the web server can write to the directory: '
+                        . $this->upload_disk . '/' . $this->getUploadStoragePath()
+                    );
+                }
+
+                $this->file = $file;
             }
 
             return TRUE;

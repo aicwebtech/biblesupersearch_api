@@ -153,6 +153,43 @@ class ImportPathContainmentTest extends TestCase
     }
 
     /**
+     * storeAs() returns false, rather than throwing, when the disk can't write the file, as
+     * when the web server can't write to the upload directory. The upload must be rejected
+     * then, or the check passes and the import step reports the file as missing.
+     */
+    public function testAnUploadThatCannotBeSavedIsRejected(): void
+    {
+        $Importer = new class extends MySword {
+            // The storage location is what is under test, not the format check.
+            public function checkUploadedFile(\Illuminate\Http\UploadedFile $File): bool
+            {
+                return TRUE;
+            }
+        };
+
+        $name = 'upload_unsaved_' . bin2hex(random_bytes(4)) . '.mybible';
+        $source = tempnam(sys_get_temp_dir(), 'upload_unsaved_');
+        file_put_contents($source, 'an upload');
+
+        $File = new class($source, $name, null, null, true) extends \Illuminate\Http\UploadedFile {
+            public function storeAs($path, $name = null, $options = []): string|false
+            {
+                return FALSE;
+            }
+        };
+
+        try {
+            $this->assertFalse($Importer->acceptUploadedFile($File));
+            $this->assertStringContainsString('Could not save import file', implode(' ', $Importer->getErrors()));
+            $this->assertStringContainsString('mysword/uploads', implode(' ', $Importer->getErrors()));
+            $this->assertEmpty($Importer->file, 'An unsaved upload must not be handed back as the file to import');
+        }
+        finally {
+            unlink($source);
+        }
+    }
+
+    /**
      * Both directories resolve, so a CLI source keeps working, and an upload wins a
      * name it shares with one: that is the file the preflight step just stored.
      */

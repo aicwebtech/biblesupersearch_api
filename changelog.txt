@@ -1,5 +1,23 @@
 Bible SuperSearch API Changelog
 
+= 6.3.1
+* UPGRADE NOTE: Bibles already imported from USFM files are not changed by the
+        importer fixes below. Re-import any affected Bible to pick them up.
+* The USFM importer now reads UTF-16 files, with or without a byte order mark,
+        including UTF-16 files inside zip archives.
+* Import file extensions are no longer case sensitive, so a file named BIBLE.SFM
+        is accepted as a .sfm file.
+* USFM importer: endnotes, figures (pictures and their captions) and ruby glosses
+        are no longer imported as verse text.
+* USFM importer: a verse that starts partway through a line, such as after a
+        poetry or heading marker, is no longer merged into the previous verse.
+* USFM importer: stray non-breaking spaces at the start or end of a verse are
+        removed.
+* Bible imports now show a clear error when the uploaded file can't be saved,
+        such as when the web server can't write to the uploads directory. Before,
+        this gave a misleading "Import file is missing or invalid" message.
+* The Import Bible dialog no longer shows errors left over from a previous import.
+
 = 6.3.0
 * UPGRADE NOTE: REDIRECT_HTTPS now applies to every request, including the API,
         rather than only to the documentation page.

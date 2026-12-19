@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use App\ImportManager;
 
 class ImportManagerTest extends TestCase
@@ -74,5 +75,28 @@ class ImportManagerTest extends TestCase
         $this->assertTrue($result);
         $this->assertNull($mgr->type);
         $this->assertNull($mgr->import_class);
+    }
+
+    /**
+     * @param array<int, string> $extensions
+     */
+    #[DataProvider('fileExtensionDataProvider')]
+    public function testFileNameHasExtension(string $file_name, array $extensions, bool $expected): void
+    {
+        $this->assertSame($expected, ImportManager::fileNameHasExtension($file_name, $extensions));
+    }
+
+    public static function fileExtensionDataProvider(): array
+    {
+        return [
+            'lower case'                => ['bible.sfm', ['zip', 'usfm', 'sfm'], true],
+            'upper case'                => ['BIBLE.SFM', ['zip', 'usfm', 'sfm'], true],
+            'mixed case'                => ['Bible.Usfm', ['zip', 'usfm', 'sfm'], true],
+            'upper case zip'            => ['LUVALE.ZIP', ['zip', 'usfm', 'sfm'], true],
+            'multi-part extension'      => ['kjv.MyBible.Zip', ['mybible', 'mybible.zip'], true],
+            'other extension'           => ['bible.txt', ['zip', 'usfm', 'sfm'], false],
+            'name ends without the dot' => ['notazip', ['zip'], false],
+            'no extension'              => ['sfm', ['sfm'], false],
+        ];
     }
 }
